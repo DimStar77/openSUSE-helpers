@@ -41,7 +41,13 @@ RE_RELEASE_HEADER = re.compile(
     re.IGNORECASE
 )
 RE_VER_HEADER = re.compile(
-    r'^([a-zA-Z0-9_\-]+\s+)?(version\s+)?v?\d+[\d._rcbetalpha+-]*(\s*[-–(:].*|\s+\d{4}[-/.]\d{1,2}[-/.]\d{1,2})?$',
+    r'^([a-zA-Z0-9_\-]+\s+)?(version\s+|release\s+)?v?\d+[\d._rcbetalpha+-]*'
+    r'(?:'
+    r'\s*[:]\s*(?:["\'][^"\']+["\'])?\s*|'
+    r'\s*\([^)]+\)\s*|'
+    r'\s*[-–—]\s*.*|'
+    r'\s+\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s*'
+    r')?$',
     re.IGNORECASE
 )
 _MONTHS = r'(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)'
@@ -78,15 +84,33 @@ def is_release_header_line(line_content: str, stripped_text: str) -> bool:
         return False
     if RE_DOC_TITLE.match(stripped_text):
         return False
-    if not RE_BULLET.match(line_content):
-        clean_markdown = stripped_text.strip("# ").strip()
-        if RE_RELEASE_HEADER.match(clean_markdown) or RE_VER_HEADER.match(clean_markdown):
-            return True
-    # Support markdown bulleted or bracketed version headers, e.g.
-    # '* Version 51.0.9 (2026-10-11)', '## [51.0.9] - 2026-10-11'
-    clean_ver = re.sub(r"^(?:[#*•\-+]+\s*)+", "", stripped_text).strip("# ")
-    clean_ver_bracket = re.sub(r"^\[([^\]]+)\]", r"\g<1>", clean_ver)
-    return bool(RE_VER_HEADER.match(clean_ver) or RE_VER_HEADER.match(clean_ver_bracket))
+    if re.search(r'\b(?:CVE|GHSA)-\d+', stripped_text, re.IGNORECASE):
+        return False
+
+    m = RE_BULLET.match(line_content)
+    if not m:
+        clean_markdown = stripped_text.lstrip("#").strip()
+        clean_bracket = re.sub(r"^\[([^\]]+)\]", r"\g<1>", clean_markdown)
+        return bool(
+            RE_RELEASE_HEADER.match(clean_markdown)
+            or RE_VER_HEADER.match(clean_markdown)
+            or RE_VER_HEADER.match(clean_bracket)
+        )
+
+    # Indented bullets are sub-items, never release section headers
+    if len(m.group(1)) > 0:
+        return False
+
+    text = m.group(3).strip()
+    if not text or text.startswith(('#', '!', 'gh#', 'glgo#', 'bgo#')):
+        return False
+
+    clean_bracket = re.sub(r"^\[([^\]]+)\]", r"\g<1>", text)
+    return bool(
+        RE_RELEASE_HEADER.match(text)
+        or RE_VER_HEADER.match(text)
+        or RE_VER_HEADER.match(clean_bracket)
+    )
 
 
 def wrap_bullet(text: str, level: int = 1, width: int = CHANGELOG_WRAP_WIDTH) -> str:
@@ -152,6 +176,105 @@ def clean_trailing_issue_ref(text: str) -> str:
     cleaned = re.sub(pattern, '', text)
     cleaned = re.sub(pattern, '', cleaned)
     return cleaned.strip()
+
+
+def is_contributor_attribution(s: str) -> bool:
+    """
+    Detects whether a parenthesized suffix represents a contributor attribution or author name.
+    Preserves technical explanations, options, acronyms, and CVEs.
+    """
+    s = s.strip()
+    if not s:
+        return False
+    if re.search(r'\b(?:CVE|GHSA|bsc|boo|bgo|glgo|gh|fdo|fate)\b', s, re.IGNORECASE) or '#' in s:
+        return False
+    if ',' in s:
+        return False
+
+    # Explicit attribution prefixes: (Thanks to ...), (by ...), (patch by ...)
+    if re.match(r'^(?:thanks\s+to|courtesy\s+of|patch\s+by|authored\s+by|contributed\s+by|pr\s+by|by)\s+[A-Za-z]', s, re.IGNORECASE):
+        return True
+
+    # Explicit @handle
+    if re.match(r'^@[a-zA-Z0-9_\-.]+$', s):
+        return True
+
+    # Multi-word proper name (2 to 5 words)
+    particles = {'de', 'del', 'van', 'von', 'der', 'da', 'di', 'la', 'le', 'du', 'des', 'den', 'ter'}
+    words = s.split()
+    if 2 <= len(words) <= 5:
+        for w in words:
+            w_clean = w.strip('.,')
+            if w_clean.lower() in particles:
+                continue
+            parts = w_clean.split('-')
+            if not all(p and p[0].isupper() and p.isalpha() for p in parts):
+                return False
+        tech_words = {'Route', 'Routes', 'Month', 'Format', 'Notes', 'Fixes', 'Improvements', 'Feature', 'Features', 'Check', 'Plugin'}
+        if any(w in tech_words for w in words):
+            return False
+        return True
+
+    return False
+
+
+def clean_leading_issue_ref(text: str) -> str:
+    """
+    Strips leading bug, issue, pull request, or merge request references from bullet text.
+    E.g. '#2961 WebApp...' -> 'WebApp...', '!2202 Do not focus...' -> 'Do not focus...'
+    Preserves CVE identifiers like '(CVE-2026-118598) ...'.
+    """
+    pattern = r'^(?:(?:issue|bug|mr|pr)\s+)?(?:[\[(])?(?:[#!]|gh#|glgo#|bgo#)\d+(?:[\])])?[\s:–-]*'
+    return re.sub(pattern, '', text, flags=re.IGNORECASE).strip()
+
+
+def normalize_leading_cve(text: str) -> str:
+    """
+    If a CVE number is at the beginning of a bullet, strips outer parentheses and ensures
+    it is followed by a colon. Leaves trailing parenthesized CVEs intact.
+    E.g. '(CVE-2026-118598) Allowing...' -> 'CVE-2026-118598: Allowing...'
+         'CVE-2026-118598 Allowing...' -> 'CVE-2026-118598: Allowing...'
+    """
+    m_paren = re.match(r'^\(((?:CVE-\d{4}-\d+[\s,]*)+)\)[\s:–-]*', text, re.IGNORECASE)
+    if m_paren:
+        cve_part = m_paren.group(1).strip()
+        rest = text[m_paren.end():].strip()
+        if rest and rest[0].islower():
+            rest = rest[0].upper() + rest[1:]
+        return f"{cve_part}: {rest}" if rest else cve_part
+
+    m_bare = re.match(r'^((?:CVE-\d{4}-\d+[\s,]*)+)(?!:)[\s–-]+', text, re.IGNORECASE)
+    if m_bare:
+        cve_part = m_bare.group(1).strip()
+        rest = text[m_bare.end():].strip()
+        if rest and rest[0].islower():
+            rest = rest[0].upper() + rest[1:]
+        return f"{cve_part}: {rest}" if rest else cve_part
+
+    return text
+
+
+def clean_bullet_text(text: str) -> str:
+    """
+    Sanitizes bullet point text for openSUSE .changes files:
+      1. Strips trailing contributor names and attributions.
+      2. Strips trailing issue tracker references.
+      3. Strips leading issue/MR/PR numbers.
+      4. Normalizes leading CVE numbers (unparenthesized with trailing colon).
+      5. Ensures consistent sentence casing.
+    """
+    m = re.search(r'\s*\(([^)]+)\)\s*$', text)
+    if m and is_contributor_attribution(m.group(1)):
+        text = text[:m.start()].strip()
+
+    text = clean_trailing_issue_ref(text)
+    text = clean_leading_issue_ref(text)
+    text = normalize_leading_cve(text)
+
+    if text and text[0].islower() and not text.startswith(('-', '%', '$', '.')):
+        text = text[0].upper() + text[1:]
+
+    return text
 
 
 def build_changelog_from_items(
@@ -230,14 +353,15 @@ def format_changelog_entry(
         if is_release_header_line(line, s) or is_date_line(line, s) or RE_UNDERLINE.match(s) or RE_DOC_TITLE.match(s):
             continue
 
-        # Standalone translation section header (e.g. 'Translations:' or 'Translation updates:')
-        if not re_bullet.match(line) and (re.match(r'^(translation\s+updates?|translations?):?$', s, re.IGNORECASE) or s.endswith("translation:")):
+        clean_cat = s.lstrip('*•-+ #').strip()
+        # Standalone or bulleted translation section header (e.g. 'Translations:', '* Translation updates:')
+        if re.match(r'^(translation\s+updates?|translations?):?$', clean_cat, re.IGNORECASE) or clean_cat.lower().endswith("translation:"):
             has_translations = True
             in_translations = True
             continue
 
         if in_translations:
-            if (s.endswith(":") and not re_bullet.match(line)) or is_release_header_line(line, s):
+            if (clean_cat.endswith(":") and not re.match(r'^(translation\s+updates?|translations?):?$', clean_cat, re.IGNORECASE)) or is_release_header_line(line, s):
                 in_translations = False
             else:
                 continue
@@ -308,7 +432,7 @@ def format_changelog_entry(
                 has_translations = True
                 continue
 
-            bullet_text = clean_trailing_issue_ref(bullet_text)
+            bullet_text = clean_bullet_text(bullet_text)
 
             sub_level = 1
             if current_header:

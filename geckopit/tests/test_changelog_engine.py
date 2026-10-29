@@ -17,6 +17,10 @@ for p in [GECKOPIT_DIR, HELPERS_DIR]:
 
 from upgrade.changelog import (
     clean_trailing_issue_ref,
+    clean_leading_issue_ref,
+    normalize_leading_cve,
+    is_contributor_attribution,
+    clean_bullet_text,
     build_changelog_from_items,
     wrap_bullet,
     format_changelog_entry,
@@ -192,7 +196,9 @@ class TestChangelogEngine(unittest.TestCase):
         self.assertNotIn("History of versions", res)
         self.assertNotIn("Version 51.0.9", res)
         self.assertNotIn("Version 51.0.8", res)
-        self.assertIn("  * Drop dead X11 code (Thanks to Marco Trevisan)", res)
+        self.assertIn("  * Drop dead X11 code", res)
+        self.assertNotIn("Thanks to Marco Trevisan", res)
+        self.assertNotIn("(Marco Trevisan)", res)
         self.assertIn("  * Added CI checks", res)
         self.assertIn("  * Updated translations.", res)
         self.assertNotIn("Updated french translation", res)
@@ -425,6 +431,151 @@ Monday, October 5, 2026
         self.assertEqual(lines[1], "  * Project moved to https://gitlab.freedesktop.org/feedbackd/")
         self.assertEqual(lines[2], "  * Allow Phosh to use the important hint (for e.g. cellbroadcasts)")
         self.assertEqual(lines[3], "  * Add pmi8998-haptics")
+
+    def test_clean_leading_issue_ref(self):
+        self.assertEqual(clean_leading_issue_ref("#2961 WebApp bug"), "WebApp bug")
+        self.assertEqual(clean_leading_issue_ref("#2961: WebApp bug"), "WebApp bug")
+        self.assertEqual(clean_leading_issue_ref("#2961 - WebApp bug"), "WebApp bug")
+        self.assertEqual(clean_leading_issue_ref("!2202 Do not focus"), "Do not focus")
+        self.assertEqual(clean_leading_issue_ref("gh#123 Fixed issue"), "Fixed issue")
+        self.assertEqual(clean_leading_issue_ref("[#456] Fixed issue"), "Fixed issue")
+        self.assertEqual(clean_leading_issue_ref("Issue #789: Fixed issue"), "Fixed issue")
+        # Keep CVE identifiers
+        self.assertEqual(clean_leading_issue_ref("#2976 (CVE-2026-118598) Allowing foo"), "(CVE-2026-118598) Allowing foo")
+
+    def test_normalize_leading_cve(self):
+        # Leading CVE in parentheses stripped and followed by colon
+        self.assertEqual(
+            normalize_leading_cve("(CVE-2026-118598) Allowing a prompt"),
+            "CVE-2026-118598: Allowing a prompt"
+        )
+        self.assertEqual(
+            normalize_leading_cve("(CVE-2026-118598): Allowing a prompt"),
+            "CVE-2026-118598: Allowing a prompt"
+        )
+        self.assertEqual(
+            normalize_leading_cve("(CVE-2026-118598) - Allowing a prompt"),
+            "CVE-2026-118598: Allowing a prompt"
+        )
+        self.assertEqual(
+            normalize_leading_cve("CVE-2026-118598 Allowing a prompt"),
+            "CVE-2026-118598: Allowing a prompt"
+        )
+        # Multiple leading CVEs
+        self.assertEqual(
+            normalize_leading_cve("(CVE-2026-1, CVE-2026-2) Multiple issues"),
+            "CVE-2026-1, CVE-2026-2: Multiple issues"
+        )
+        # Trailing CVE preserved
+        self.assertEqual(
+            normalize_leading_cve("bubblewrap 0.12.0 (CVE-2026-87766)"),
+            "bubblewrap 0.12.0 (CVE-2026-87766)"
+        )
+
+    def test_is_contributor_attribution(self):
+        # Human names
+        self.assertTrue(is_contributor_attribution("Michael Catanzaro"))
+        self.assertTrue(is_contributor_attribution("Fernando Munoz"))
+        self.assertTrue(is_contributor_attribution("John Cardullo"))
+        self.assertTrue(is_contributor_attribution("Adrián Pérez de Castro"))
+        self.assertTrue(is_contributor_attribution("Aidan Tuhoro-Bell"))
+        self.assertTrue(is_contributor_attribution("Thanks to Marco Trevisan"))
+        self.assertTrue(is_contributor_attribution("patch by Jane Doe"))
+        self.assertTrue(is_contributor_attribution("@handle"))
+
+        # Non-names (technical terms, acronyms, CVEs, issues)
+        self.assertFalse(is_contributor_attribution("CVE-2026-1234"))
+        self.assertFalse(is_contributor_attribution("#1234"))
+        self.assertFalse(is_contributor_attribution("OFF"))
+        self.assertFalse(is_contributor_attribution("Wayland"))
+        self.assertFalse(is_contributor_attribution("regression"))
+        self.assertFalse(is_contributor_attribution("optional"))
+        self.assertFalse(is_contributor_attribution("default"))
+        self.assertFalse(is_contributor_attribution("Classless Static Routes"))
+
+    def test_clean_bullet_text(self):
+        # Leading issue stripped, trailing author stripped
+        self.assertEqual(
+            clean_bullet_text("#2961 WebApp Epiphany Argument Injection with data URI (Michael Catanzaro)"),
+            "WebApp Epiphany Argument Injection with data URI"
+        )
+        # Leading issue stripped, leading CVE normalized, trailing author stripped
+        self.assertEqual(
+            clean_bullet_text("#2976 (CVE-2026-118598) Allowing a Clipboard prompt (John Cardullo)"),
+            "CVE-2026-118598: Allowing a Clipboard prompt"
+        )
+        # MR stripped and sentence capitalized
+        self.assertEqual(
+            clean_bullet_text("!2230 reader: Escape reading time (Michael Catanzaro)"),
+            "Reader: Escape reading time"
+        )
+
+    def test_format_changelog_entry_epiphany_with_cves_and_authors(self):
+        sample_diff = """--- a/NEWS
++++ b/NEWS
+@@ -1,3 +1,34 @@
++51.2 - October 29, 2026
++=======================
++
++* Bugs fixed:
++  - #2961 WebApp Epiphany Argument Injection with data URI (Michael Catanzaro)
++  - #2966 Crash when restoring first pinned tab (grewal)
++  - #2969 Making a tag with an empty name and removing it crashes GNOME Web
++    (Arak)
++  - #2971 Unresponsive page dialog reappears even after page became responsive
++    again (Adrián Pérez de Castro)
++  - #2972 HTML injection in Epiphany Reader mode (Fernando Munoz)
++  - #2976 (CVE-2026-118598) Allowing a Clipboard or Website-Data-Access prompt
++    grants camera AND microphone access (John Cardullo)
++  - #2978 (CVE-2026-115683) TLS/SSL Error Page Bypass
++    window.webkit.messageHandlers.tlsErrorPage (Michael Catanzaro)
++  - #2981 Epiphany installs XPI extensions even when the Web Extensions feature
++    is disabled (Fernando Munoz)
++  - #2988 (CVE-2026-118599) XPI extraction allows hard-link targets -  TAR .xpi
++    overwrites an existing user file (Fernando Munoz)
++  - #2989 Epiphany loads installed WebExtensions when the feature is disabled
++    (Fernando Munoz)
++  - !2202 Do not focus location entry when opening web URIs (John Cardullo)
++  - !2230 reader: Escape reading time before inserting it into the page (Michael
++    Catanzaro)
++
++* Translation updates:
++  - Chinese (Taiwan) (Cheng-Chia Tseng)
++  - Greek, Modern (1453-) (Efstathios Iosifidis)
++  - Maori (Aidan Tuhoro-Bell)
++  - Norwegian Bokmål (Kjartan Maraas)
++
+ 51.1 - September 24, 2026
+ =========================
+"""
+        self.assertFalse(check_retrospective_news_changes(sample_diff))
+        result = format_changelog_entry(sample_diff, "51.2")
+        lines = result.splitlines()
+        self.assertEqual(lines[0], "- Update to version 51.2:")
+        self.assertIn("  * Bugs fixed:", result)
+        # Leading bug refs stripped
+        self.assertIn("WebApp Epiphany Argument Injection with data URI", result)
+        self.assertNotIn("#2961", result)
+        self.assertIn("Do not focus location entry when opening web URIs", result)
+        self.assertNotIn("!2202", result)
+        self.assertIn("Reader: Escape reading time before inserting it into the page", result)
+        self.assertNotIn("!2230", result)
+        # Leading CVEs normalized without parentheses and with trailing colon
+        self.assertIn("CVE-2026-118598: Allowing a Clipboard or Website-Data-Access prompt", result)
+        self.assertNotIn("(CVE-2026-118598)", result)
+        self.assertIn("CVE-2026-115683: TLS/SSL Error Page Bypass", result)
+        self.assertNotIn("(CVE-2026-115683)", result)
+        self.assertIn("CVE-2026-118599: XPI extraction allows hard-link targets", result)
+        self.assertNotIn("(CVE-2026-118599)", result)
+        # Author names stripped
+        self.assertNotIn("Michael Catanzaro", result)
+        self.assertNotIn("Fernando Munoz", result)
+        self.assertNotIn("John Cardullo", result)
+        self.assertNotIn("Adrián Pérez de Castro", result)
+        # Translations condensed
+        self.assertIn("  * Updated translations.", result)
+        self.assertNotIn("Chinese (Taiwan)", result)
+        self.assertNotIn("Greek, Modern", result)
 
 
 if __name__ == '__main__':
