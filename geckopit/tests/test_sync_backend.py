@@ -884,6 +884,30 @@ class TestSyncBackend(unittest.TestCase):
 
             self.assertEqual(events, ["worker1_acquired", "worker1_released", "worker2_acquired"])
 
+    def test_domain_services_facades(self):
+        """Verifies domain service classes provide clean namespaced access to core backend logic."""
+        # 1. ReleaseMonitorService
+        self.assertEqual(sb.ReleaseMonitorService.clean_version("v1.2.3"), "1.2.3")
+        self.assertTrue(sb.ReleaseMonitorService.compare_versions("1.3.0", "1.2.0") > 0)
+        self.assertTrue(sb.ReleaseMonitorService.is_version_newer("2.0.0", "1.9.0"))
+        self.assertFalse(sb.ReleaseMonitorService.is_version_newer("1.0.0", "1.1.0"))
+
+        # 2. WorktreeManager
+        self.assertTrue(callable(sb.WorktreeManager.has_git_ref))
+        self.assertTrue(callable(sb.WorktreeManager.check_worktree_status))
+        self.assertTrue(callable(sb.WorktreeManager.check_repo_sync))
+
+        # 3. GiteaClient
+        self.assertTrue(callable(sb.GiteaClient.get_repo_name))
+        self.assertTrue(callable(sb.GiteaClient.check_repo_pr))
+        self.assertTrue(callable(sb.GiteaClient.get_pr_prefill_info))
+
+        # 4. ProfileCacheManager
+        self.assertTrue(callable(sb.ProfileCacheManager.profile_cache_lock))
+        self.assertTrue(callable(sb.ProfileCacheManager.load_profile_config))
+        self.assertTrue(callable(sb.ProfileCacheManager.update_profile_cache_for_package))
+
+
 if __name__ == '__main__':
 
     unittest.main()

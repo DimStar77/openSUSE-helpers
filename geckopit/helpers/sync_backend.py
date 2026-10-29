@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import threading
 """
 openSUSE Workspace Downstream Sync Backend
 Houses core logic for checking repo sync states, querying Gitea API for PRs,
@@ -8,6 +7,7 @@ Shared between CLI and GUI frontends.
 """
 
 import os
+import threading
 import sys
 import json
 import time
@@ -2470,3 +2470,64 @@ def run_workspace_sync(target_paths, jobs=16, force=False, on_log=None):
 setup_ssh_multiplexing()
 
 load_config = load_geckopit_profile_config
+
+
+# ==============================================================================
+# Domain Services: Encapsulated Business Logic Facades
+# ==============================================================================
+
+class ReleaseMonitorService:
+    """Domain service for upstream version comparison, ignore rules, and Anitya release monitoring."""
+    clean_version = staticmethod(clean_version)
+    compare_versions = staticmethod(compare_versions)
+    is_version_newer = staticmethod(is_version_newer)
+    is_version_equal = staticmethod(is_version_equal)
+    guess_update_revision = staticmethod(guess_update_revision)
+    prune_superseded_ignored_versions = staticmethod(prune_superseded_ignored_versions)
+    is_version_ignored = staticmethod(is_version_ignored)
+    resolve_stream_candidate = staticmethod(resolve_stream_candidate)
+    resolve_best_upstream_versions = staticmethod(resolve_best_upstream_versions)
+    check_repo_version = staticmethod(check_repo_version)
+
+
+class GiteaClient:
+    """Domain client for Gitea REST API queries, PR tracking, and PR submissions."""
+    get_repo_name = staticmethod(get_gitea_repo_name)
+    get_owner_and_repo = staticmethod(get_gitea_owner_and_repo)
+    get_token = staticmethod(get_gitea_token)
+    get_upstream_target = staticmethod(get_upstream_gitea_target)
+    check_repo_pr = staticmethod(check_repo_pr)
+    get_pr_prefill_info = staticmethod(get_pr_prefill_info)
+    get_pr_url = staticmethod(get_gitea_pr_url)
+    create_pr = staticmethod(create_gitea_pr)
+
+
+class WorktreeManager:
+    """Domain manager for Git worktrees, SCM alignment, and workspace operations."""
+    has_git_ref = staticmethod(has_git_ref)
+    check_osc_worktree_fast = staticmethod(check_osc_worktree_fast)
+    check_worktree_status = staticmethod(check_worktree_status)
+    check_repo_worktrees = staticmethod(check_repo_worktrees)
+    pull_worktree = staticmethod(pull_worktree)
+    push_worktree = staticmethod(push_worktree)
+    get_git_diff = staticmethod(get_git_diff)
+    parse_changes_diff = staticmethod(parse_changes_diff)
+    discover_workspace_packages = staticmethod(discover_workspace_packages)
+    is_package_dir = staticmethod(is_package_dir)
+    get_package_name_from_dir = staticmethod(get_package_name_from_dir)
+    autodetect_worktree_pairing = staticmethod(autodetect_worktree_pairing)
+    get_local_package_version = staticmethod(get_local_package_version)
+    find_git_project_sync = staticmethod(find_git_project_sync)
+    run_workspace_sync = staticmethod(run_workspace_sync)
+    check_repo_sync = staticmethod(check_repo_sync)
+    check_single_package_full = staticmethod(check_single_package_full)
+
+
+class ProfileCacheManager:
+    """Domain manager for workspace profiles, cache locking, and on-disk synchronization."""
+    load_profile_config = staticmethod(load_geckopit_profile_config)
+    get_workspace_profile_for_path = staticmethod(get_workspace_profile_for_path)
+    profile_cache_lock = staticmethod(profile_cache_lock)
+    get_profile_cache_path = staticmethod(get_profile_cache_path)
+    update_profile_cache_for_package = staticmethod(update_profile_cache_for_package)
+    save_profile_ignored_versions = staticmethod(save_geckopit_profile_ignored_versions)
