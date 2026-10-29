@@ -1,3 +1,4 @@
+import json
 #!/usr/bin/env python3
 import os
 import sys
@@ -15,12 +16,17 @@ for p in [GECKOPIT_DIR, HELPERS_DIR]:
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from unittest.mock import patch, MagicMock
 from upgrade.changelog import (
     BaseChangelogStrategy,
     GnomeNewsStrategy,
     MarkdownChangelogStrategy,
     FallbackChangelogStrategy,
     detect_strategy,
+    parse_repo_coordinates,
+    discover_upstream_repo_url,
+    clean_remote_release_markdown,
+    fetch_remote_release_notes,
     clean_trailing_issue_ref,
     clean_leading_issue_ref,
     normalize_leading_cve,
@@ -628,6 +634,118 @@ Monday, October 5, 2026
         self.assertFalse(strat.is_release_header("* #1234 Fixed bug", "* #1234 Fixed bug"))
         self.assertFalse(strat.is_release_header("* Fixed crash", "* Fixed crash"))
 
+
+    def test_parse_repo_coordinates(self):
+        # GitHub HTTPS and SSH
+        self.assertEqual(
+            parse_repo_coordinates("https://github.com/FedoraQt/adwaita-qt.git"),
+            ("github", "github.com", "FedoraQt/adwaita-qt")
+        )
+        self.assertEqual(
+            parse_repo_coordinates("git@github.com:FedoraQt/adwaita-qt.git"),
+            ("github", "github.com", "FedoraQt/adwaita-qt")
+        )
+
+        # GitLab HTTPS
+        self.assertEqual(
+            parse_repo_coordinates("https://gitlab.gnome.org/GNOME/epiphany.git"),
+            ("gitlab", "gitlab.gnome.org", "GNOME/epiphany")
+        )
+
+        # Codeberg / Gitea
+        self.assertEqual(
+            parse_repo_coordinates("https://codeberg.org/user/repo"),
+            ("gitea", "codeberg.org", "user/repo")
+        )
+
+        # Unsupported or invalid
+        self.assertIsNone(parse_repo_coordinates("https://example.com/foo.tar.gz"))
+        self.assertIsNone(parse_repo_coordinates(""))
+
+    def test_discover_upstream_repo_url(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1. From _service
+            svc_file = os.path.join(tmpdir, "_service")
+            with open(svc_file, "w") as f:
+                f.write('<services><service name="obs_scm"><param name="url">https://github.com/foo/bar.git</param></service></services>')
+            self.assertEqual(discover_upstream_repo_url(tmpdir), "https://github.com/foo/bar.git")
+
+            # Remove _service
+            os.remove(svc_file)
+
+            # 2. From .spec URL: header
+            spec_file = os.path.join(tmpdir, "pkg.spec")
+            with open(spec_file, "w") as f:
+                f.write("Name: pkg\nVersion: 1.0\nURL: https://github.com/foo/spec-repo\n")
+            self.assertEqual(discover_upstream_repo_url(tmpdir), "https://github.com/foo/spec-repo")
+
+            # 3. From .spec Source: header
+            with open(spec_file, "w") as f:
+                f.write("Name: pkg\nVersion: 1.0\nURL: https://example.com\nSource0: https://github.com/foo/source-repo/archive/v1.0.tar.gz\n")
+            self.assertEqual(discover_upstream_repo_url(tmpdir), "https://github.com/foo/source-repo")
+
+    def test_clean_remote_release_markdown(self):
+        raw_markdown = """## What's Changed
+* Add Qt6 support by @grulja in #10
+* Fix tab bar crash by @alice in https://github.com/foo/bar/pull/12
+
+## New Contributors
+* @alice made their first contribution in https://github.com/foo/bar/pull/12
+
+**Full Changelog**: https://github.com/foo/bar/compare/v1.0...v1.1"""
+
+        cleaned = clean_remote_release_markdown(raw_markdown)
+        self.assertIn("## What's Changed", cleaned)
+        self.assertIn("* Add Qt6 support", cleaned)
+        self.assertIn("* Fix tab bar crash", cleaned)
+        self.assertNotIn("@grulja", cleaned)
+        self.assertNotIn("@alice", cleaned)
+        self.assertNotIn("New Contributors", cleaned)
+        self.assertNotIn("Full Changelog", cleaned)
+
+    @patch("urllib.request.urlopen")
+    def test_fetch_remote_release_notes_github_mock(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = json.dumps({"tag_name": "v1.4.2", "body": "#### Fixes\n- Fixed Qt6 plugin path\n- Fixed placeholder text color"}).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        notes = fetch_remote_release_notes("https://github.com/FedoraQt/adwaita-qt", "1.4.2")
+        self.assertIsNotNone(notes)
+        self.assertIn("#### Fixes", notes)
+        self.assertIn("- Fixed Qt6 plugin path", notes)
+
+    @patch("urllib.request.urlopen")
+    def test_fetch_remote_release_notes_gitlab_mock(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = json.dumps({"tag_name": "51.2", "description": "### Changes\n* Fix crash on pinned tab"}).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        notes = fetch_remote_release_notes("https://gitlab.gnome.org/GNOME/epiphany", "51.2")
+        self.assertIsNotNone(notes)
+        self.assertIn("### Changes", notes)
+        self.assertIn("* Fix crash on pinned tab", notes)
+
+    @patch("urllib.request.urlopen")
+    def test_fetch_remote_release_notes_offline_404_fallback(self, mock_urlopen):
+        # Simulate network failure / 404
+        mock_urlopen.side_effect = Exception("Network unreachable")
+
+        notes = fetch_remote_release_notes("https://github.com/FedoraQt/adwaita-qt", "99.99")
+        self.assertIsNone(notes)
+
+    @patch("upgrade.changelog.fetch_remote_release_notes")
+    def test_format_changelog_entry_remote_url_fallback(self, mock_fetch):
+        mock_fetch.return_value = "#### Fixes\n- Fixed Qt6 plugin path\n- Fixed placeholder text color"
+
+        # When diff_text is empty and remote_url is provided, remote notes are fetched and formatted
+        res = format_changelog_entry("", "1.4.2", remote_url="https://github.com/FedoraQt/adwaita-qt")
+        self.assertEqual(res.splitlines()[0], "- Update to version 1.4.2:")
+        self.assertIn("  * Fixes:", res)
+        self.assertIn("    + Fixed Qt6 plugin path", res)
+        self.assertIn("    + Fixed placeholder text color", res)
+        mock_fetch.assert_called_once_with("https://github.com/FedoraQt/adwaita-qt", "1.4.2")
 
 
 if __name__ == '__main__':

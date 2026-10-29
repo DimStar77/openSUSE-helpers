@@ -33,7 +33,7 @@ CHANGELOG_CANDIDATES = [
 ]
 
 RE_DOC_TITLE = re.compile(
-    r"^#*\s*(history(?:\s+of\s+versions?)?|changelog|news|release\s*notes|releases)\s*#*$",
+    r"^#*\s*(history(?:\s+of\s+versions?)?|changelog|news|release\s*notes|releases|what'?s\s+new|what'?s\s+changed)\s*#*$",
     re.IGNORECASE
 )
 
@@ -586,12 +586,24 @@ def format_changelog_entry(
     dropped_patches: Optional[List[str]] = None,
     meson_deps_updated: bool = False,
     width: int = CHANGELOG_WRAP_WIDTH,
-    strategy: Optional[BaseChangelogStrategy] = None
+    strategy: Optional[BaseChangelogStrategy] = None,
+    remote_url: Optional[str] = None,
+    package_dir: Optional[str] = None
 ) -> str:
     """
     Parses an upstream NEWS/ChangeLog diff and produces openSUSE-compliant
     changelog formatting wrapped strictly at width characters with multi-level hierarchy.
+    If diff_text is empty, attempts remote release notes extraction via remote_url or package_dir.
     """
+    if not diff_text or not diff_text.strip():
+        url = remote_url or (discover_upstream_repo_url(package_dir) if package_dir else None)
+        if url:
+            remote_notes = fetch_remote_release_notes(url, target_version)
+            if remote_notes:
+                diff_text = remote_notes
+                if strategy is None:
+                    strategy = MarkdownChangelogStrategy()
+
     if not diff_text or not diff_text.strip():
         return build_changelog_from_items(
             [],
@@ -676,6 +688,227 @@ def check_retrospective_news_changes(
             return True
     return False
 
+
+def parse_repo_coordinates(repo_url: str) -> Optional[Tuple[str, str, str]]:
+    """
+    Parses a repository URL and returns (forge_type, host, path_or_owner_repo).
+    Supports GitHub, GitLab, and Codeberg/Gitea.
+    """
+    if not repo_url:
+        return None
+    clean_url = re.sub(r'\.git/?$', '', repo_url.strip())
+    # Handle SSH git@host:owner/repo
+    m_ssh = re.match(r'^git@([^:]+):(.+)$', clean_url)
+    if m_ssh:
+        host, path = m_ssh.group(1), m_ssh.group(2).strip('/')
+    else:
+        m_http = re.match(r'^https?://([^/]+)/(.+)$', clean_url)
+        if not m_http:
+            return None
+        host, path = m_http.group(1), m_http.group(2).strip('/')
+
+    host_lower = host.lower()
+    if 'github.com' in host_lower:
+        parts = path.split('/')
+        if len(parts) >= 2:
+            return ('github', host, f"{parts[0]}/{parts[1]}")
+    elif any(gl in host_lower for gl in ('gitlab.', 'gnome.org', 'freedesktop.org')):
+        return ('gitlab', host, path)
+    elif any(gt in host_lower for gt in ('codeberg.org', 'src.opensuse.org', 'gitea.')):
+        parts = path.split('/')
+        if len(parts) >= 2:
+            return ('gitea', host, f"{parts[0]}/{parts[1]}")
+
+    return None
+
+
+def discover_upstream_repo_url(package_dir: str) -> Optional[str]:
+    """
+    Interrogates package metadata (_service and *.spec) to discover upstream
+    repository hosting URL (GitHub, GitLab, Gitea, etc.).
+    """
+    import os
+    if not os.path.isdir(package_dir):
+        return None
+
+    # 1. Check _service
+    service_file = os.path.join(package_dir, "_service")
+    if os.path.isfile(service_file):
+        try:
+            with open(service_file, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+            m_svc = re.search(r"""<param\s+name=["\']url["\']>([^<]+)</param>""", content, re.IGNORECASE)
+            if m_svc:
+                u = m_svc.group(1).strip()
+                if not u.endswith(".gitmodule"):
+                    return u
+        except Exception:
+            pass
+
+    # 2. Check .spec files
+    for fname in sorted(os.listdir(package_dir)):
+        if fname.endswith(".spec"):
+            spec_path = os.path.join(package_dir, fname)
+            try:
+                with open(spec_path, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+
+                # A. URL: tag
+                m_url = re.search(r'^\s*URL:\s*(\S+)', content, re.MULTILINE | re.IGNORECASE)
+                if m_url:
+                    u = m_url.group(1).strip()
+                    if parse_repo_coordinates(u):
+                        return u
+
+                # B. Source / Source0 tags pointing to GitHub/GitLab
+                m_src = re.search(r'^\s*Source\d*:\s*(\S+)', content, re.MULTILINE | re.IGNORECASE)
+                if m_src:
+                    u = m_src.group(1).strip()
+                    m_forge = re.match(r'(https?://(?:github\.com|codeberg\.org|gitlab\.[a-z0-9.\-]+)/[^/]+/[^/]+)', u)
+                    if m_forge:
+                        return m_forge.group(1)
+            except Exception:
+                pass
+
+    return None
+
+
+def clean_remote_release_markdown(text: str) -> str:
+    """
+    Sanitizes remote release markdown (e.g. from GitHub/GitLab releases) by dropping
+    generic bot sections, full changelog links, and contributor attributions.
+    """
+    lines = []
+    in_new_contributors = False
+
+    for line in text.splitlines():
+        s = line.strip()
+
+        # Drop "New Contributors" section
+        if re.match(r'^#{1,4}\s+New\s+Contributors\b', s, re.IGNORECASE):
+            in_new_contributors = True
+            continue
+        if in_new_contributors:
+            if re.match(r'^#{1,4}\s+', s):
+                in_new_contributors = False
+            else:
+                continue
+
+        # Drop Full Changelog link lines
+        if re.match(r'^\*{0,2}Full\s+Changelog\*{0,2}:?\s*https?://', s, re.IGNORECASE):
+            continue
+
+        # Clean trailing "by @user in #123" or "by @user in https://..."
+        line_clean = re.sub(r'\s+by\s+@[\w\-.]+(?:\s+in\s+\S+)?\s*$', '', line)
+        lines.append(line_clean)
+
+    return "\n".join(lines).strip()
+
+
+def fetch_remote_release_notes(
+    repo_url: str,
+    target_version: str,
+    timeout: float = 3.0
+) -> Optional[str]:
+    """
+    Fetches release notes for target_version from remote repository hosting APIs
+    (GitHub, GitLab, Codeberg/Gitea). Returns cleaned markdown, or None on failure/404.
+    """
+    import os
+    import json
+    import urllib.request
+    import urllib.parse
+
+    coords = parse_repo_coordinates(repo_url)
+    if not coords:
+        return None
+
+    forge_type, host, path = coords
+    clean_v = target_version.lstrip("v")
+    tags = [f"v{clean_v}", clean_v, target_version]
+
+    raw_body = None
+
+    if forge_type == "github":
+        headers = {
+            "User-Agent": "Geckopit/1.0",
+            "Accept": "application/vnd.github.v3+json",
+        }
+        gh_token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        if gh_token:
+            headers["Authorization"] = f"Bearer {gh_token}"
+
+        # 1. Try direct tag lookups
+        for tag in tags:
+            url = f"https://api.github.com/repos/{path}/releases/tags/{tag}"
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        body = data.get("body", "")
+                        if body and body.strip():
+                            raw_body = body
+                            break
+            except Exception:
+                pass
+
+        # 2. Try listing recent releases if direct tag misses
+        if not raw_body:
+            try:
+                url = f"https://api.github.com/repos/{path}/releases?per_page=5"
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        releases = json.loads(resp.read().decode("utf-8"))
+                        for rel in releases:
+                            t = rel.get("tag_name", "").lstrip("v")
+                            name = rel.get("name", "")
+                            if t == clean_v or clean_v in name:
+                                body = rel.get("body", "")
+                                if body and body.strip():
+                                    raw_body = body
+                                    break
+            except Exception:
+                pass
+
+    elif forge_type == "gitlab":
+        headers = {"User-Agent": "Geckopit/1.0"}
+        encoded_proj = urllib.parse.quote(path, safe="")
+        for tag in tags:
+            url = f"https://{host}/api/v4/projects/{encoded_proj}/releases/{tag}"
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        desc = data.get("description", "")
+                        if desc and desc.strip():
+                            raw_body = desc
+                            break
+            except Exception:
+                pass
+
+    elif forge_type == "gitea":
+        headers = {"User-Agent": "Geckopit/1.0"}
+        for tag in tags:
+            url = f"https://{host}/api/v1/repos/{path}/releases/tags/{tag}"
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    if resp.status == 200:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        body = data.get("body") or data.get("note") or ""
+                        if body and body.strip():
+                            raw_body = body
+                            break
+            except Exception:
+                pass
+
+    if raw_body and raw_body.strip():
+        return clean_remote_release_markdown(raw_body)
+
+    return None
 
 def extract_appstream_notes(xml_path: str, version: Optional[str] = None) -> Optional[str]:
     """

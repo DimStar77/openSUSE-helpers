@@ -565,6 +565,20 @@ class ObsScmUpgradeHelper(BaseUpgradeHelper):
                     if on_log:
                         on_log(f"Notice: Could not extract diff for {git_target}: {e}")
 
+        if not diff_files.get("osc-collab.NEWS"):
+            repo_url = discover_upstream_repo_url(self.package_dir)
+            if repo_url:
+                if on_log:
+                    on_log(f"No in-repo changelog found. Checking remote releases on {repo_url}...")
+                remote_notes = fetch_remote_release_notes(repo_url, new_ver or "HEAD")
+                if remote_notes:
+                    if on_log:
+                        on_log(f"Extracted remote release notes for {new_ver or 'HEAD'} from {repo_url}")
+                    out_path = os.path.join(self.package_dir, "osc-collab.NEWS")
+                    with open(out_path, "w", encoding="utf-8") as fh:
+                        fh.write(remote_notes.strip() + "\n")
+                    diff_files["osc-collab.NEWS"] = remote_notes
+
         if diff_files:
             self.ensure_gitignore_pattern("osc-collab.*")
             if on_log:

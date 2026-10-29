@@ -19,6 +19,15 @@ from .changelog import (
     APPSTREAM_XML_REGEX,
     is_date_line,
     is_release_header_line,
+    BaseChangelogStrategy,
+    GnomeNewsStrategy,
+    MarkdownChangelogStrategy,
+    FallbackChangelogStrategy,
+    detect_strategy,
+    discover_upstream_repo_url,
+    fetch_remote_release_notes,
+    clean_remote_release_markdown,
+    parse_repo_coordinates,
 )
 
 # Registry of upgrade helpers in order of evaluation
@@ -67,4 +76,13 @@ __all__ = [
     "APPSTREAM_XML_REGEX",
     "is_date_line",
     "is_release_header_line",
+    "BaseChangelogStrategy",
+    "GnomeNewsStrategy",
+    "MarkdownChangelogStrategy",
+    "FallbackChangelogStrategy",
+    "detect_strategy",
+    "discover_upstream_repo_url",
+    "fetch_remote_release_notes",
+    "clean_remote_release_markdown",
+    "parse_repo_coordinates",
 ]

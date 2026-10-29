@@ -17,7 +17,15 @@ import tarfile
 from typing import Optional, Dict, List, Tuple, Callable
 
 from .base import BaseUpgradeHelper, UpgradeResult
-from .changelog import format_changelog_entry, remove_patch_from_spec, check_retrospective_news_changes, CHANGELOG_CANDIDATES
+from .changelog import (
+    format_changelog_entry,
+    remove_patch_from_spec,
+    check_retrospective_news_changes,
+    CHANGELOG_CANDIDATES,
+    discover_upstream_repo_url,
+    fetch_remote_release_notes,
+    MarkdownChangelogStrategy,
+)
 
 ARCHIVE_EXTENSIONS = (
     ".tar.xz",
@@ -560,7 +568,26 @@ class TarballUpgradeHelper(BaseUpgradeHelper):
                 log("⚠️  Notice: Upstream NEWS diff contains additions to older release sections (e.g. historical CVE/GHSA annotations). Inspect 'osc-collab.NEWS' if past .changes entries should be updated.")
             formatted_entry = format_changelog_entry(news_diff, target_version, dropped_patches=dropped_patches, meson_deps_updated=has_meson_update)
         else:
-            formatted_entry = format_changelog_entry("", target_version, dropped_patches=dropped_patches, meson_deps_updated=has_meson_update)
+            repo_url = discover_upstream_repo_url(self.package_dir)
+            remote_notes = None
+            if repo_url:
+                log(f"No in-archive changelog found. Checking remote releases on {repo_url}...")
+                remote_notes = fetch_remote_release_notes(repo_url, target_version)
+                if remote_notes:
+                    log(f"Extracted remote release notes for {target_version} from {repo_url}")
+                    collab_path = os.path.join(self.package_dir, "osc-collab.NEWS")
+                    with open(collab_path, "w", encoding="utf-8") as fh:
+                        fh.write(remote_notes.strip() + "\n")
+                    diff_files["osc-collab.NEWS"] = collab_path
+                    self.ensure_gitignore_pattern("osc-collab.*")
+
+            formatted_entry = format_changelog_entry(
+                remote_notes or "",
+                target_version,
+                dropped_patches=dropped_patches,
+                meson_deps_updated=has_meson_update,
+                strategy=MarkdownChangelogStrategy() if remote_notes else None
+            )
 
         tmp_news = None
         try:
