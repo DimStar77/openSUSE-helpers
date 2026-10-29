@@ -23,7 +23,12 @@ from .changelog import (
     remove_patch_from_spec,
     check_retrospective_news_changes,
     extract_appstream_notes,
-    APPSTREAM_XML_REGEX
+    APPSTREAM_XML_REGEX,
+    discover_upstream_repo_url,
+    fetch_remote_release_notes,
+    find_spec_upstream_changelog_url,
+    fetch_url_content,
+    MarkdownChangelogStrategy,
 )
 
 def get_service_mode(package_dir_or_file: str, service_name: str = "tar") -> Optional[str]:
@@ -511,6 +516,20 @@ class ObsScmUpgradeHelper(BaseUpgradeHelper):
         upstream_repo = self.get_upstream_repo_dir(pkg_name)
         if not (upstream_repo and os.path.isdir(upstream_repo) and (os.path.isdir(os.path.join(upstream_repo, ".git")) or os.path.isfile(os.path.join(upstream_repo, ".git")))):
             return diff_files
+
+        # Check authoritative in-spec changelog directive first (# Upstream-Changelog: <URL>)
+        authoritative_url = find_spec_upstream_changelog_url(self.package_dir, new_ver or "HEAD")
+        if authoritative_url:
+            if on_log:
+                on_log(f"Authoritative upstream changelog specified: {authoritative_url}")
+            authoritative_notes = fetch_url_content(authoritative_url, new_ver or "HEAD")
+            if authoritative_notes:
+                if on_log:
+                    on_log(f"Extracted authoritative release notes from {authoritative_url}")
+                out_path = os.path.join(self.package_dir, "osc-collab.NEWS")
+                with open(out_path, "w", encoding="utf-8") as fh:
+                    fh.write(authoritative_notes.strip() + "\n")
+                diff_files["osc-collab.NEWS"] = authoritative_notes
 
         # Auto-detect upstream changelog filename (evaluating diff activity against old_rev)
         changelog_target = self.find_upstream_changelog_target(upstream_repo, old_rev=old_rev, new_rev=new_rev)

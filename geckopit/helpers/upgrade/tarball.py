@@ -24,6 +24,8 @@ from .changelog import (
     CHANGELOG_CANDIDATES,
     discover_upstream_repo_url,
     fetch_remote_release_notes,
+    find_spec_upstream_changelog_url,
+    fetch_url_content,
     MarkdownChangelogStrategy,
 )
 
@@ -483,7 +485,23 @@ class TarballUpgradeHelper(BaseUpgradeHelper):
         diff_files: Dict[str, str] = {}
         news_diff = None
 
-        if old_archive_path and os.path.isfile(old_archive_path):
+        # Check authoritative in-spec changelog directive first (# Upstream-Changelog: <URL>)
+        authoritative_url = find_spec_upstream_changelog_url(self.package_dir, target_version)
+        if authoritative_url:
+            log(f"Authoritative upstream changelog specified: {authoritative_url}")
+            authoritative_notes = fetch_url_content(authoritative_url, target_version)
+            if authoritative_notes:
+                log(f"Extracted authoritative release notes from {authoritative_url}")
+                collab_path = os.path.join(self.package_dir, "osc-collab.NEWS")
+                with open(collab_path, "w", encoding="utf-8") as fh:
+                    fh.write(authoritative_notes.strip() + "\n")
+                diff_files["osc-collab.NEWS"] = collab_path
+                self.ensure_gitignore_pattern("osc-collab.*")
+                news_diff = authoritative_notes
+            else:
+                log(f"Notice: Could not fetch authoritative notes from {authoritative_url}, falling back to local files.")
+
+        if not news_diff and old_archive_path and os.path.isfile(old_archive_path):
             log(f"Diffing upstream changes: {os.path.basename(old_archive_path)} ➔ {os.path.basename(new_archive_path)}...")
 
             # A. Diff NEWS / ChangeLog

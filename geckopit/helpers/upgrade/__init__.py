@@ -26,6 +26,9 @@ from .changelog import (
     detect_strategy,
     discover_upstream_repo_url,
     fetch_remote_release_notes,
+    find_spec_upstream_changelog_url,
+    fetch_url_content,
+    expand_spec_macros,
     clean_remote_release_markdown,
     parse_repo_coordinates,
 )
@@ -83,6 +86,9 @@ __all__ = [
     "detect_strategy",
     "discover_upstream_repo_url",
     "fetch_remote_release_notes",
+    "find_spec_upstream_changelog_url",
+    "fetch_url_content",
+    "expand_spec_macros",
     "clean_remote_release_markdown",
     "parse_repo_coordinates",
 ]

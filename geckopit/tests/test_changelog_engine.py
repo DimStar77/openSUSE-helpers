@@ -27,6 +27,10 @@ from upgrade.changelog import (
     discover_upstream_repo_url,
     clean_remote_release_markdown,
     fetch_remote_release_notes,
+    expand_spec_macros,
+    find_spec_upstream_changelog_url,
+    ReleaseNotesHtmlParser,
+    fetch_url_content,
     clean_trailing_issue_ref,
     clean_leading_issue_ref,
     normalize_leading_cve,
@@ -746,6 +750,141 @@ Monday, October 5, 2026
         self.assertIn("    + Fixed Qt6 plugin path", res)
         self.assertIn("    + Fixed placeholder text color", res)
         mock_fetch.assert_called_once_with("https://github.com/FedoraQt/adwaita-qt", "1.4.2")
+
+
+    def test_expand_spec_macros(self):
+        spec_content = """%define major 140
+%global rel_channel release
+Name: mozjs140
+Version: 140.1.0
+"""
+        # Expand %{version} and %version
+        self.assertEqual(
+            expand_spec_macros("https://www.firefox.com/en-US/firefox/%{version}/releasenotes/", spec_content, "140.17.0"),
+            "https://www.firefox.com/en-US/firefox/140.17.0/releasenotes/"
+        )
+        self.assertEqual(
+            expand_spec_macros("https://www.firefox.com/en-US/firefox/%version/releasenotes/", spec_content, "140.17.0"),
+            "https://www.firefox.com/en-US/firefox/140.17.0/releasenotes/"
+        )
+
+        # Expand %{name} and custom %define / %global macros
+        self.assertEqual(
+            expand_spec_macros("https://example.com/%{name}/%{major}/%{rel_channel}/%{version}/", spec_content, "140.17.0"),
+            "https://example.com/mozjs140/140/release/140.17.0/"
+        )
+
+    def test_find_spec_upstream_changelog_url(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            spec_file = os.path.join(tmpdir, "live555.spec")
+
+            # 1. Static cumulative URL (live555 style)
+            with open(spec_file, "w") as f:
+                f.write("""# Upstream-Changelog: https://download.live555.com/changelog.txt
+Name: live555
+Version: 2026.10.24
+""")
+            self.assertEqual(
+                find_spec_upstream_changelog_url(tmpdir, "2026.10.24"),
+                "https://download.live555.com/changelog.txt"
+            )
+
+            # 2. Dynamic per-version URL with macro expansion (Mozilla / mozjs style)
+            with open(spec_file, "w") as f:
+                f.write("""# Upstream-Changelog: https://www.firefox.com/en-US/firefox/%{version}/releasenotes/
+Name: mozjs140
+Version: 140.1.0
+""")
+            self.assertEqual(
+                find_spec_upstream_changelog_url(tmpdir, "140.17.0"),
+                "https://www.firefox.com/en-US/firefox/140.17.0/releasenotes/"
+            )
+
+            # 3. No directive present
+            with open(spec_file, "w") as f:
+                f.write("Name: plainpkg\nVersion: 1.0\n")
+            self.assertIsNone(find_spec_upstream_changelog_url(tmpdir, "1.0"))
+
+    def test_release_notes_html_parser(self):
+        sample_html = """<html>
+<head><style>.ignore { color: red; }</style></head>
+<body>
+<nav><a href="/home">Home</a></nav>
+<header><h1>Header to ignore</h1></header>
+<section>
+  <h3>New Features</h3>
+  <ul>
+    <li>Vertical Tabs: Keep more pinned tabs in view.</li>
+    <li>Custom Search Engines: Add more search shortcuts.</li>
+  </ul>
+  <h3>Fixed</h3>
+  <ul>
+    <li>Fixed crash on restoring tabs.</li>
+  </ul>
+</section>
+<footer><p>Footer to ignore</p></footer>
+</body>
+</html>"""
+        parser = ReleaseNotesHtmlParser()
+        parser.feed(sample_html)
+        md = parser.get_markdown()
+        self.assertIn("### New Features", md)
+        self.assertIn("* Vertical Tabs: Keep more pinned tabs in view.", md)
+        self.assertIn("### Fixed", md)
+        self.assertIn("* Fixed crash on restoring tabs.", md)
+        self.assertNotIn("Header to ignore", md)
+        self.assertNotIn("Footer to ignore", md)
+        self.assertNotIn("Home", md)
+
+    @patch("urllib.request.urlopen")
+    def test_fetch_url_content_plaintext(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.headers = {"Content-Type": "text/plain; charset=utf-8"}
+        mock_resp.read.return_value = b"2026.10.24:\n- Fixed RTP socket address\n- Added overflow check\n"
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        content = fetch_url_content("https://download.live555.com/changelog.txt", "2026.10.24")
+        self.assertIsNotNone(content)
+        self.assertIn("2026.10.24:", content)
+        self.assertIn("- Fixed RTP socket address", content)
+
+    @patch("urllib.request.urlopen")
+    def test_fetch_url_content_html(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.headers = {"Content-Type": "text/html; charset=utf-8"}
+        mock_resp.read.return_value = b"<html><body><h3>Fixes</h3><ul><li>Fixed memory leak</li></ul></body></html>"
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        content = fetch_url_content("https://example.com/notes.html", "1.0")
+        self.assertIsNotNone(content)
+        self.assertIn("### Fixes", content)
+        self.assertIn("* Fixed memory leak", content)
+
+    @patch("upgrade.changelog.fetch_url_content")
+    def test_format_changelog_entry_authoritative_directive(self, mock_fetch):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            spec_file = os.path.join(tmpdir, "live555.spec")
+            with open(spec_file, "w") as f:
+                f.write("""# Upstream-Changelog: https://download.live555.com/changelog.txt
+Name: live555
+Version: 2026.10.24
+""")
+            # Mock fetch_url_content returning live555 changelog
+            mock_fetch.return_value = """2026.10.24:
+- In "RTPInterface::handleRead()", call "getpeername()" to set our address.
+- Added a check to "AC3AudioStreamParser" for a buffer overflow.
+2026.10.23:
+- Older release entry
+"""
+            # Call format_changelog_entry with empty diff_text but package_dir pointing to spec
+            res = format_changelog_entry("", "2026.10.24", package_dir=tmpdir)
+            self.assertEqual(res.splitlines()[0], "- Update to version 2026.10.24:")
+            self.assertIn('  * In "RTPInterface::handleRead()", call "getpeername()" to set our', res)
+            self.assertIn('  * Added a check to "AC3AudioStreamParser" for a buffer overflow.', res)
+            self.assertNotIn("Older release entry", res)
+            mock_fetch.assert_called_once_with("https://download.live555.com/changelog.txt", "2026.10.24")
 
 
 if __name__ == '__main__':

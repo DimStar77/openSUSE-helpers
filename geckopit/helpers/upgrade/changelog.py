@@ -9,6 +9,7 @@ Shared across all Geckopit upgrade engines and standalone packaging tools.
 import re
 import textwrap
 from abc import ABC, abstractmethod
+from html.parser import HTMLParser
 from typing import Optional, List, Tuple
 
 CHANGELOG_WRAP_WIDTH = 79
@@ -596,13 +597,22 @@ def format_changelog_entry(
     If diff_text is empty, attempts remote release notes extraction via remote_url or package_dir.
     """
     if not diff_text or not diff_text.strip():
-        url = remote_url or (discover_upstream_repo_url(package_dir) if package_dir else None)
-        if url:
-            remote_notes = fetch_remote_release_notes(url, target_version)
-            if remote_notes:
-                diff_text = remote_notes
-                if strategy is None:
-                    strategy = MarkdownChangelogStrategy()
+        # 1. Check authoritative in-spec changelog directive first (# Upstream-Changelog: <URL>)
+        authoritative_url = find_spec_upstream_changelog_url(package_dir, target_version) if package_dir else None
+        if authoritative_url:
+            notes = fetch_url_content(authoritative_url, target_version)
+            if notes:
+                diff_text = notes
+
+        # 2. Automated remote release notes fallback (GitHub/GitLab)
+        if not diff_text or not diff_text.strip():
+            url = remote_url or (discover_upstream_repo_url(package_dir) if package_dir else None)
+            if url:
+                remote_notes = fetch_remote_release_notes(url, target_version)
+                if remote_notes:
+                    diff_text = remote_notes
+                    if strategy is None:
+                        strategy = MarkdownChangelogStrategy()
 
     if not diff_text or not diff_text.strip():
         return build_changelog_from_items(
@@ -687,6 +697,171 @@ def check_retrospective_news_changes(
         if past_first and line.startswith('+') and s:
             return True
     return False
+
+
+class ReleaseNotesHtmlParser(HTMLParser):
+    """
+    Lightweight HTML parser converting web release notes (e.g. Mozilla, KDE, Apache)
+    into markdown headings and bullet points. Ignores navigation, scripts, and footers.
+    """
+    def __init__(self):
+        super().__init__()
+        self.lines: List[str] = []
+        self.ignore_tags = {'script', 'style', 'nav', 'header', 'footer', 'noscript', 'svg', 'button', 'form'}
+        self.ignore_depth = 0
+        self.in_heading = False
+        self.in_list_item = False
+        self.heading_buffer: List[str] = []
+        self.li_buffer: List[str] = []
+        self.p_buffer: List[str] = []
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]):
+        if tag in self.ignore_tags:
+            self.ignore_depth += 1
+            return
+        if self.ignore_depth > 0:
+            return
+
+        if tag in ('h1', 'h2', 'h3', 'h4', 'h5', 'h6'):
+            self.in_heading = True
+            self.heading_buffer = []
+        elif tag == 'li':
+            self.in_list_item = True
+            self.li_buffer = []
+        elif tag == 'p' and not self.in_list_item:
+            self.p_buffer = []
+
+    def handle_endtag(self, tag: str):
+        if tag in self.ignore_tags:
+            self.ignore_depth = max(0, self.ignore_depth - 1)
+            return
+        if self.ignore_depth > 0:
+            return
+
+        if self.in_heading and tag in ('h1', 'h2', 'h3', 'h4', 'h5', 'h6'):
+            self.in_heading = False
+            text = ' '.join(''.join(self.heading_buffer).split())
+            if text and not re.match(r'^(release\s+notes|firefox\s+release|download|need\s+help|get\s+involved|\d+[\d.]*\s+firefox\s+release)\b', text, re.IGNORECASE):
+                self.lines.append(f'\n### {text}')
+            self.heading_buffer = []
+        elif self.in_list_item and tag == 'li':
+            self.in_list_item = False
+            text = ' '.join(''.join(self.li_buffer).split())
+            if text and not text.startswith(('Previous', 'Next', 'Developer Information')):
+                self.lines.append(f'* {text}')
+            self.li_buffer = []
+        elif tag == 'p' and not self.in_list_item:
+            text = ' '.join(''.join(self.p_buffer).split())
+            if text and not re.match(r'^(release\s+notes\s+tell\s+you|version\s+\d+|download\s+firefox|did\s+you\s+know)\b', text, re.IGNORECASE):
+                self.lines.append(f'* {text}')
+            self.p_buffer = []
+
+    def handle_data(self, data: str):
+        if self.ignore_depth == 0:
+            if self.in_heading:
+                self.heading_buffer.append(data)
+            elif self.in_list_item:
+                self.li_buffer.append(data)
+            else:
+                self.p_buffer.append(data)
+
+    def get_markdown(self) -> str:
+        return '\n'.join(self.lines).strip()
+
+
+def expand_spec_macros(template: str, spec_content: str, target_version: str) -> str:
+    """
+    Expands RPM macros (%{version}, %{name}, and %define / %global macros)
+    within a template string using definitions from spec_content.
+    """
+    macros = {
+        "version": target_version,
+        "name": "",
+    }
+    m_name = re.search(r'^\s*Name:\s*(\S+)', spec_content, re.MULTILINE | re.IGNORECASE)
+    if m_name:
+        macros["name"] = m_name.group(1).strip()
+
+    for m in re.finditer(r'^\s*%(?:define|global)\s+([a-zA-Z0-9_]+)\s+(.+)$', spec_content, re.MULTILINE):
+        macro_name, macro_val = m.group(1).strip(), m.group(2).strip()
+        macro_val = re.sub(r'\s*#.*$', '', macro_val).strip()
+        macros[macro_name] = macro_val
+
+    result = template
+    for _ in range(3):
+        changed = False
+        for k, v in macros.items():
+            pat = rf'%\{{{k}\}}|%{k}\b'
+            if re.search(pat, result):
+                result = re.sub(pat, v, result)
+                changed = True
+        if not changed:
+            break
+    return result
+
+
+def find_spec_upstream_changelog_url(package_dir: str, target_version: str) -> Optional[str]:
+    """
+    Checks *.spec files in package_dir for an authoritative '# Upstream-Changelog: <URL>' directive.
+    Expands %{version}, %{name}, and spec %define macros.
+    """
+    import os
+    if not os.path.isdir(package_dir):
+        return None
+
+    for fname in sorted(os.listdir(package_dir)):
+        if fname.endswith(".spec"):
+            spec_path = os.path.join(package_dir, fname)
+            try:
+                with open(spec_path, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+
+                m = re.search(r'^\s*#\s*Upstream-Changelog:\s*(\S+)', content, re.MULTILINE | re.IGNORECASE)
+                if m:
+                    raw_url = m.group(1).strip()
+                    return expand_spec_macros(raw_url, content, target_version)
+            except Exception:
+                pass
+    return None
+
+
+def fetch_url_content(url: str, target_version: str, timeout: float = 4.0) -> Optional[str]:
+    """
+    Fetches release content from an authoritative URL:
+      - If GitHub/GitLab/Gitea repo: delegates to fetch_remote_release_notes.
+      - If HTML page: converts semantic tags to markdown via ReleaseNotesHtmlParser.
+      - If Plaintext (.txt, .md, text/plain): returns raw decoded text for strategy parsing.
+    Returns None on failure/404/offline.
+    """
+    coords = parse_repo_coordinates(url)
+    if coords:
+        return fetch_remote_release_notes(url, target_version, timeout=timeout)
+
+    import urllib.request
+
+    headers = {
+        "User-Agent": "Geckopit/1.0",
+        "Accept": "text/plain, text/markdown, text/html, */*",
+    }
+
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            content_type = resp.headers.get("Content-Type", "").lower()
+            raw_bytes = resp.read()
+            text = raw_bytes.decode("utf-8", errors="replace")
+
+            if "text/html" in content_type or url.endswith(("/", ".html", ".htm")):
+                parser = ReleaseNotesHtmlParser()
+                parser.feed(text)
+                md = parser.get_markdown()
+                return md if md.strip() else None
+
+            return text.strip() if text.strip() else None
+    except Exception:
+        return None
 
 
 def parse_repo_coordinates(repo_url: str) -> Optional[Tuple[str, str, str]]:
