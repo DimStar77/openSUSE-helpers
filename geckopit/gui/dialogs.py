@@ -3,6 +3,7 @@
 import os
 import sys
 import subprocess
+import webbrowser
 import re
 import json
 import shlex
@@ -36,6 +37,20 @@ import onboarding
 import fork_helper
 from upgrade import get_upgrade_helper
 from .config import WorkspaceConfig, detect_git_branch
+
+
+def apply_source_view_style_scheme(buffer):
+    """Dynamically applies GtkSourceView style schemes based on system dark/light preference."""
+    if not GtkSource or not buffer or not hasattr(buffer, "set_style_scheme"):
+        return
+    style_manager = Adw.StyleManager.get_default()
+    is_dark = style_manager.get_dark()
+    scheme_id = "oblivion" if is_dark else "classic"
+
+    scheme_manager = GtkSource.StyleSchemeManager.get_default()
+    scheme = scheme_manager.get_scheme(scheme_id)
+    if scheme:
+        buffer.set_style_scheme(scheme)
 
 
 class SyncCreatePRDialog(Gtk.Window):
@@ -422,15 +437,6 @@ class SyncDiffDialog(Gtk.Window):
                 diff_text = "Package is fully in sync between Pool, Factory, and Next."
         except Exception as e:
             diff_text = f"Error performing git diff: {str(e)}"
-
-        if not self.is_destroyed:
-            GLib.idle_add(self.update_ui, comparison_desc, diff_text)
-
-    def update_ui(self, desc, text):
-        if not self.is_destroyed:
-            self.title_label.set_markup(f"<span size='large' weight='bold'>{desc}</span>")
-            self.buffer.set_text(text)
-
 
         if not self.is_destroyed:
             GLib.idle_add(self.update_ui, comparison_desc, diff_text)

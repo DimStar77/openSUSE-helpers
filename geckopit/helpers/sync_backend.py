@@ -22,6 +22,7 @@ import requests
 import requests.adapters
 import urllib3.util.retry
 from typing import Optional, Tuple
+from pathlib import Path
 
 _ssh_mux_dir = None
 _ssh_mux_lock = threading.Lock()

@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import subprocess
+import xml.etree.ElementTree as ET
 import tempfile
 from typing import Optional, Callable, Dict, Tuple, List
 

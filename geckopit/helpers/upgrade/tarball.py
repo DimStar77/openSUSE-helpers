@@ -95,6 +95,41 @@ def find_local_lfs_object(pkg_dir: str, oid: str) -> Optional[str]:
     return None
 
 
+def smudge_lfs_object_in_memory(
+    pkg_dir: str,
+    oid: str,
+    size: Optional[int] = None,
+    archive_path: Optional[str] = None
+) -> Optional[bytes]:
+    """
+    Smudges a Git-LFS pointer in memory using git-lfs smudge, enforcing a defensive size guard.
+    """
+    if size and size > MAX_LFS_SMUDGE_SIZE:
+        return None
+    try:
+        input_bytes = None
+        if archive_path and os.path.isfile(archive_path):
+            with open(archive_path, "rb") as f:
+                input_bytes = f.read()
+        elif oid:
+            pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + str(oid) + "\nsize " + str(size or 0) + "\n"
+            input_bytes = pointer.encode("utf-8")
+        if not input_bytes:
+            return None
+
+        res = subprocess.run(
+            ["git", "-C", pkg_dir, "lfs", "smudge"],
+            input=input_bytes,
+            capture_output=True,
+            check=True
+        )
+        if res.stdout:
+            return res.stdout
+    except Exception:
+        pass
+    return None
+
+
 class TarballUpgradeHelper(BaseUpgradeHelper):
     name: str = "tarball"
     description: str = "Direct Tarball / Spec (download_files / .spec)"

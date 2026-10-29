@@ -564,7 +564,7 @@ def run_single_package_forward(pkg_dir=".", show_pr=False, only_no_pr=False):
         if pr.get('has_forward_pr'):
             fwd_num = pr.get('number')
             pr_ref = f"PR #{fwd_num} pending" if fwd_num else "PR pending"
-            fwd = f"{sb.GREEN}🔀 Ahead of {st_branch} by {next_ahead} commit{a_s} ({pr_ref}){sb.RESET}"
+            fwd = f"{sb.GREEN}🔀 Ahead of {st_b} by {next_ahead} commit{a_s} ({pr_ref}){sb.RESET}"
         else:
             fwd = f"{sb.GREEN}✅ Ready to Forward (Clean, {next_ahead} commit{a_s} ahead){sb.RESET}"
     else:
