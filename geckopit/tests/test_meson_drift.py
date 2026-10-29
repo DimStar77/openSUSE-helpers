@@ -636,5 +636,45 @@ BuildRequires:  pkgconfig(gmodule-2.0)
             self.assertEqual(len(remaining), 0)
 
 
+    def test_build_system_strategy_classes(self):
+        # By name
+        s_meson = meson_drift.get_build_system_strategy("meson")
+        self.assertIsInstance(s_meson, meson_drift.MesonBuildStrategy)
+        self.assertEqual(s_meson.build_file_name, "meson.build")
+
+        s_cmake = meson_drift.get_build_system_strategy("cmake")
+        self.assertIsInstance(s_cmake, meson_drift.CMakeBuildStrategy)
+        self.assertEqual(s_cmake.build_file_name, "CMakeLists.txt")
+
+        s_auto = meson_drift.get_build_system_strategy("autotools")
+        self.assertIsInstance(s_auto, meson_drift.AutotoolsBuildStrategy)
+        self.assertEqual(s_auto.build_file_name, "configure.ac")
+
+        s_py = meson_drift.get_build_system_strategy("python")
+        self.assertIsInstance(s_py, meson_drift.PythonBuildStrategy)
+        self.assertEqual(s_py.build_file_name, "pyproject.toml")
+
+        # By spec content
+        self.assertIsInstance(meson_drift.get_build_system_strategy("BuildSystem: meson"), meson_drift.MesonBuildStrategy)
+        self.assertIsInstance(meson_drift.get_build_system_strategy("BuildSystem: cmake"), meson_drift.CMakeBuildStrategy)
+        self.assertIsInstance(meson_drift.get_build_system_strategy("%meson_build"), meson_drift.MesonBuildStrategy)
+        self.assertIsInstance(meson_drift.get_build_system_strategy("%pyproject_wheel"), meson_drift.PythonBuildStrategy)
+
+    def test_strategy_build_file_lookup(self):
+        with tempfile.TemporaryDirectory() as td:
+            s_meson = meson_drift.MesonBuildStrategy()
+            # Missing file
+            self.assertIsNone(s_meson.find_build_file_content(td))
+
+            # Local file
+            meson_file = os.path.join(td, "meson.build")
+            with open(meson_file, "w") as f:
+                f.write("project('foo', 'c')")
+            res = s_meson.find_build_file_content(td)
+            self.assertIsNotNone(res)
+            self.assertEqual(res[1], "meson.build")
+            self.assertEqual(res[0], "project('foo', 'c')")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ import sys
 import re
 import shlex
 import glob
+from abc import ABC, abstractmethod
 from typing import Dict, List, Tuple, Optional
 
 try:
@@ -133,43 +134,8 @@ def detect_package_build_system(spec_content: str) -> Optional[str]:
     Guards against sources providing multiple build files (e.g. legacy autotools alongside meson).
     Returns 'meson', 'cmake', 'autotools', 'python', or None.
     """
-    if not spec_content:
-        return None
-
-    # 1. Declarative BuildSystem tag (RPM 4.20+, e.g. 'BuildSystem: meson')
-    m_bs = re.search(r"^\s*BuildSystem:\s*([a-zA-Z0-9_\-+]+)\b", spec_content, re.MULTILINE | re.IGNORECASE)
-    if m_bs:
-        bs_val = m_bs.group(1).lower()
-        if "meson" in bs_val:
-            return "meson"
-        elif "cmake" in bs_val:
-            return "cmake"
-        elif "autotools" in bs_val or "configure" in bs_val:
-            return "autotools"
-        elif "pyproject" in bs_val or "python" in bs_val:
-            return "python"
-
-    # 2. Build invocation macros in %build / %install
-    if re.search(r"^\s*%(?:meson|meson_build|meson_install)\b", spec_content, re.MULTILINE):
-        return "meson"
-    if re.search(r"^\s*%(?:cmake|cmake_build|cmake_install|cmake_qt6)\b", spec_content, re.MULTILINE):
-        return "cmake"
-    if re.search(r"^\s*(?:%configure|\./configure|autoreconf)\b", spec_content, re.MULTILINE):
-        return "autotools"
-    if re.search(r"^\s*%(?:pyproject_wheel|pyproject_install)\b", spec_content, re.MULTILINE):
-        return "python"
-
-    # 3. Explicit build system tool BuildRequires
-    if re.search(r"^\s*BuildRequires:\s+meson\b", spec_content, re.MULTILINE | re.IGNORECASE):
-        return "meson"
-    if re.search(r"^\s*BuildRequires:\s+cmake\b", spec_content, re.MULTILINE | re.IGNORECASE):
-        return "cmake"
-    if re.search(r"^\s*BuildRequires:\s+(?:libtool|autoconf|automake)\b", spec_content, re.MULTILINE | re.IGNORECASE):
-        return "autotools"
-    if re.search(r"^\s*BuildRequires:\s+python-rpm-macros\b", spec_content, re.MULTILINE | re.IGNORECASE):
-        return "python"
-
-    return None
+    strat = get_build_system_strategy(spec_content)
+    return strat.name if strat else None
 
 
 def find_obs_scm_clone_dir(package_dir: str) -> Optional[str]:
@@ -240,6 +206,189 @@ def find_obs_scm_clone_dir(package_dir: str) -> Optional[str]:
             for f in ("meson.build", "CMakeLists.txt", "configure.ac", "configure.in", "pyproject.toml"):
                 if os.path.isfile(os.path.join(cand_path, f)):
                     return cand_path
+
+    return None
+
+
+
+# ==============================================================================
+# Strategy Pattern: Modular Build System Dependency Auditors
+# ==============================================================================
+
+class BuildSystemStrategy(ABC):
+    """Abstract base strategy for build system dependency auditing."""
+
+    name: str = "base"
+    build_file_name: str = ""
+    candidate_filenames: List[str] = []
+
+    @abstractmethod
+    def can_handle(self, spec_content: str) -> bool:
+        """Determines if this build system is used by the package based on spec content."""
+        pass
+
+    @abstractmethod
+    def parse_dependencies(self, content: str) -> Dict[str, Tuple[str, str, bool]]:
+        """Parses upstream build definition and returns {pkg: (min_ver, op, is_option)}."""
+        pass
+
+    def find_build_file_content(self, package_dir: str) -> Optional[Tuple[str, str]]:
+        """
+        Locates the build definition file content from package_dir, clone_dir, or source archive.
+        Returns (content, filename) or None.
+        """
+        # 1. Check local package directory
+        for fname in self.candidate_filenames:
+            local_path = os.path.join(package_dir, fname)
+            if os.path.isfile(local_path):
+                try:
+                    with open(local_path, "r", encoding="utf-8", errors="replace") as f:
+                        return f.read(), fname
+                except Exception:
+                    pass
+
+        # 2. Check obs_scm clone subdirectory
+        clone_dir = find_obs_scm_clone_dir(package_dir)
+        if clone_dir:
+            for fname in self.candidate_filenames:
+                clone_path = os.path.join(clone_dir, fname)
+                if os.path.isfile(clone_path):
+                    try:
+                        with open(clone_path, "r", encoding="utf-8", errors="replace") as f:
+                            return f.read(), fname
+                    except Exception:
+                        pass
+
+        # 3. Check source archive member
+        archives = [f for f in os.listdir(package_dir) if f.endswith((".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst"))]
+        if archives:
+            try:
+                from upgrade.tarball import TarballUpgradeHelper
+                archive_path = os.path.join(package_dir, sorted(archives)[-1])
+                for fname in self.candidate_filenames:
+                    content = TarballUpgradeHelper.extract_member_content(archive_path, fname, package_dir=package_dir)
+                    if content:
+                        return content, fname
+            except Exception:
+                pass
+
+        return None
+
+
+class MesonBuildStrategy(BuildSystemStrategy):
+    name = "meson"
+    build_file_name = "meson.build"
+    candidate_filenames = ["meson.build"]
+
+    def can_handle(self, spec_content: str) -> bool:
+        if not spec_content:
+            return False
+        m_bs = re.search(r"^\s*BuildSystem:\s*([a-zA-Z0-9_\-+]+)\b", spec_content, re.MULTILINE | re.IGNORECASE)
+        if m_bs and "meson" in m_bs.group(1).lower():
+            return True
+        if re.search(r"^\s*%(?:meson|meson_build|meson_install)\b", spec_content, re.MULTILINE):
+            return True
+        if re.search(r"^\s*BuildRequires:\s+meson\b", spec_content, re.MULTILINE | re.IGNORECASE):
+            return True
+        return False
+
+    def parse_dependencies(self, content: str) -> Dict[str, Tuple[str, str, bool]]:
+        return parse_meson_dependencies(content)
+
+
+class CMakeBuildStrategy(BuildSystemStrategy):
+    name = "cmake"
+    build_file_name = "CMakeLists.txt"
+    candidate_filenames = ["CMakeLists.txt"]
+
+    def can_handle(self, spec_content: str) -> bool:
+        if not spec_content:
+            return False
+        m_bs = re.search(r"^\s*BuildSystem:\s*([a-zA-Z0-9_\-+]+)\b", spec_content, re.MULTILINE | re.IGNORECASE)
+        if m_bs and "cmake" in m_bs.group(1).lower():
+            return True
+        if re.search(r"^\s*%(?:cmake|cmake_build|cmake_install|cmake_qt6)\b", spec_content, re.MULTILINE):
+            return True
+        if re.search(r"^\s*BuildRequires:\s+cmake\b", spec_content, re.MULTILINE | re.IGNORECASE):
+            return True
+        return False
+
+    def parse_dependencies(self, content: str) -> Dict[str, Tuple[str, str, bool]]:
+        return parse_cmake_dependencies(content)
+
+
+class AutotoolsBuildStrategy(BuildSystemStrategy):
+    name = "autotools"
+    build_file_name = "configure.ac"
+    candidate_filenames = ["configure.ac", "configure.in"]
+
+    def can_handle(self, spec_content: str) -> bool:
+        if not spec_content:
+            return False
+        m_bs = re.search(r"^\s*BuildSystem:\s*([a-zA-Z0-9_\-+]+)\b", spec_content, re.MULTILINE | re.IGNORECASE)
+        if m_bs and ("autotools" in m_bs.group(1).lower() or "configure" in m_bs.group(1).lower()):
+            return True
+        if re.search(r"^\s*(?:%configure|\./configure|autoreconf)\b", spec_content, re.MULTILINE):
+            return True
+        if re.search(r"^\s*BuildRequires:\s+(?:libtool|autoconf|automake)\b", spec_content, re.MULTILINE | re.IGNORECASE):
+            return True
+        return False
+
+    def parse_dependencies(self, content: str) -> Dict[str, Tuple[str, str, bool]]:
+        return parse_autotools_dependencies(content)
+
+
+class PythonBuildStrategy(BuildSystemStrategy):
+    name = "python"
+    build_file_name = "pyproject.toml"
+    candidate_filenames = ["pyproject.toml", "setup.py", "setup.cfg"]
+
+    def can_handle(self, spec_content: str) -> bool:
+        if not spec_content:
+            return False
+        m_bs = re.search(r"^\s*BuildSystem:\s*([a-zA-Z0-9_\-+]+)\b", spec_content, re.MULTILINE | re.IGNORECASE)
+        if m_bs and ("pyproject" in m_bs.group(1).lower() or "python" in m_bs.group(1).lower()):
+            return True
+        if re.search(r"^\s*%(?:pyproject_wheel|pyproject_install)\b", spec_content, re.MULTILINE):
+            return True
+        if re.search(r"^\s*BuildRequires:\s+python-rpm-macros\b", spec_content, re.MULTILINE | re.IGNORECASE):
+            return True
+        return False
+
+    def parse_dependencies(self, content: str) -> Dict[str, Tuple[str, str, bool]]:
+        return parse_python_dependencies(content)
+
+
+BUILD_SYSTEM_STRATEGIES: List[BuildSystemStrategy] = [
+    MesonBuildStrategy(),
+    CMakeBuildStrategy(),
+    AutotoolsBuildStrategy(),
+    PythonBuildStrategy(),
+]
+
+
+def get_build_system_strategy(name_or_spec: str) -> Optional[BuildSystemStrategy]:
+    """
+    Returns strategy by name ('meson', 'cmake', etc.) or by detecting from spec content.
+    """
+    if not name_or_spec:
+        return None
+    name_clean = name_or_spec.strip().lower()
+    for s in BUILD_SYSTEM_STRATEGIES:
+        if s.name == name_clean:
+            return s
+
+    # Match by spec content
+    m_bs = re.search(r"^\s*BuildSystem:\s*([a-zA-Z0-9_\-+]+)\b", name_or_spec, re.MULTILINE | re.IGNORECASE)
+    if m_bs:
+        bs_val = m_bs.group(1).lower()
+        for s in BUILD_SYSTEM_STRATEGIES:
+            if s.name in bs_val:
+                return s
+
+    for s in BUILD_SYSTEM_STRATEGIES:
+        if s.can_handle(name_or_spec):
+            return s
 
     return None
 
@@ -718,183 +867,79 @@ def audit_meson_drift(package_dir: str, meson_content: Optional[str] = None, bum
     spec_deps = parse_spec_build_requires(spec_content)
     drifts = []
 
-    # 2. Resolve build definition content for the active primary build system
-    content = meson_content
-    if not content:
-        if active_build_system == "meson":
-            meson_path = os.path.join(package_dir, "meson.build")
-            if os.path.isfile(meson_path):
-                try:
-                    with open(meson_path, "r", encoding="utf-8", errors="replace") as f:
-                        content = f.read()
-                except Exception:
-                    pass
-            else:
-                clone_dir = find_obs_scm_clone_dir(package_dir)
-                if clone_dir and os.path.isfile(os.path.join(clone_dir, "meson.build")):
-                    try:
-                        with open(os.path.join(clone_dir, "meson.build"), "r", encoding="utf-8", errors="replace") as f:
-                            content = f.read()
-                    except Exception:
-                        pass
-            if not content:
-                archives = [f for f in os.listdir(package_dir) if f.endswith((".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst"))]
-                if archives:
-                    try:
-                        from upgrade.tarball import TarballUpgradeHelper
-                        archive_path = os.path.join(package_dir, sorted(archives)[-1])
-                        content = TarballUpgradeHelper.extract_member_content(archive_path, "meson.build", package_dir=package_dir)
-                    except Exception:
-                        pass
+    # 2. Resolve build definition content for non-python primary build systems
+    if active_build_system != "python":
+        strat = get_build_system_strategy(active_build_system) or MesonBuildStrategy()
+        content = meson_content
+        if not content:
+            res = strat.find_build_file_content(package_dir)
+            if res:
+                content, _ = res
 
-        elif active_build_system == "cmake":
-            cmake_path = os.path.join(package_dir, "CMakeLists.txt")
-            if os.path.isfile(cmake_path):
-                try:
-                    with open(cmake_path, "r", encoding="utf-8", errors="replace") as f:
-                        content = f.read()
-                except Exception:
-                    pass
-            else:
-                clone_dir = find_obs_scm_clone_dir(package_dir)
-                if clone_dir and os.path.isfile(os.path.join(clone_dir, "CMakeLists.txt")):
-                    try:
-                        with open(os.path.join(clone_dir, "CMakeLists.txt"), "r", encoding="utf-8", errors="replace") as f:
-                            content = f.read()
-                    except Exception:
-                        pass
-            if not content:
-                archives = [f for f in os.listdir(package_dir) if f.endswith((".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst"))]
-                if archives:
-                    try:
-                        from upgrade.tarball import TarballUpgradeHelper
-                        archive_path = os.path.join(package_dir, sorted(archives)[-1])
-                        content = TarballUpgradeHelper.extract_member_content(archive_path, "CMakeLists.txt", package_dir=package_dir)
-                    except Exception:
-                        pass
+        # 3. Parse primary upstream dependencies
+        upstream_deps = {}
+        if content:
+            upstream_deps = strat.parse_dependencies(content)
 
-        elif active_build_system == "autotools":
-            for conf_name in ("configure.ac", "configure.in"):
-                conf_path = os.path.join(package_dir, conf_name)
-                if os.path.isfile(conf_path):
-                    try:
-                        with open(conf_path, "r", encoding="utf-8", errors="replace") as f:
-                            content = f.read()
-                            break
-                    except Exception:
-                        pass
-            if not content:
-                clone_dir = find_obs_scm_clone_dir(package_dir)
-                if clone_dir:
-                    for conf_name in ("configure.ac", "configure.in"):
-                        c_p = os.path.join(clone_dir, conf_name)
-                        if os.path.isfile(c_p):
-                            try:
-                                with open(c_p, "r", encoding="utf-8", errors="replace") as f:
-                                    content = f.read()
-                                    break
-                            except Exception:
-                                pass
-            if not content:
-                archives = [f for f in os.listdir(package_dir) if f.endswith((".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst"))]
-                if archives:
-                    try:
-                        from upgrade.tarball import TarballUpgradeHelper
-                        archive_path = os.path.join(package_dir, sorted(archives)[-1])
-                        content = TarballUpgradeHelper.extract_member_content(archive_path, "configure.ac", package_dir=package_dir)
-                        if not content:
-                            content = TarballUpgradeHelper.extract_member_content(archive_path, "configure.in", package_dir=package_dir)
-                    except Exception:
-                        pass
+        for dep_name, (u_op, u_ver, u_req) in upstream_deps.items():
 
-    # 3. Parse primary upstream dependencies
-    upstream_deps = {}
-    if content:
-        if active_build_system == "cmake":
-            upstream_deps = parse_cmake_dependencies(content)
-        elif active_build_system == "autotools":
-            upstream_deps = parse_autotools_dependencies(content)
-        elif active_build_system == "meson":
-            upstream_deps = parse_meson_dependencies(content)
+            matched_spec = None
+            spec_decl_name = None
 
-    for dep_name, (u_op, u_ver, u_req) in upstream_deps.items():
-        matched_spec = None
-        spec_decl_name = None
+            cands = [f"pkgconfig({dep_name})", dep_name]
+            devel_name = DEVEL_PACKAGE_MAP.get(dep_name)
+            if devel_name:
+                cands.append(devel_name)
 
-        cands = [f"pkgconfig({dep_name})", dep_name]
-        devel_name = DEVEL_PACKAGE_MAP.get(dep_name)
-        if devel_name:
-            cands.append(devel_name)
+            for cand in cands:
+                if cand in spec_deps:
+                    matched_spec = spec_deps[cand]
+                    spec_decl_name = cand
+                    break
 
-        for cand in cands:
-            if cand in spec_deps:
-                matched_spec = spec_deps[cand]
-                spec_decl_name = cand
-                break
+            if matched_spec is not None:
+                s_op, s_ver, s_raw = matched_spec
+                if not u_ver or not re.match(r"^[0-9]", u_ver):
+                    continue
 
-        if matched_spec is not None:
-            s_op, s_ver, s_raw = matched_spec
-            if not u_ver or not re.match(r"^[0-9]", u_ver):
-                continue
-
-            if s_ver and compare_versions(u_ver, s_ver) > 0:
+                if s_ver and compare_versions(u_ver, s_ver) > 0:
+                    drifts.append({
+                        "package": dep_name,
+                        "spec_name": spec_decl_name,
+                        "upstream_version": u_ver,
+                        "spec_version": s_ver,
+                        "comparator": u_op,
+                        "type": "bump",
+                        "build_system": active_build_system
+                    })
+                elif not s_ver and (include_unversioned or not bumps_only):
+                    drifts.append({
+                        "package": dep_name,
+                        "spec_name": spec_decl_name,
+                        "upstream_version": u_ver,
+                        "spec_version": None,
+                        "comparator": u_op,
+                        "type": "unversioned",
+                        "build_system": active_build_system
+                    })
+            elif not bumps_only and u_req and u_ver and re.match(r"^[0-9]", u_ver):
                 drifts.append({
                     "package": dep_name,
-                    "spec_name": spec_decl_name,
-                    "upstream_version": u_ver,
-                    "spec_version": s_ver,
-                    "comparator": u_op,
-                    "type": "bump",
-                    "build_system": active_build_system
-                })
-            elif not s_ver and (include_unversioned or not bumps_only):
-                drifts.append({
-                    "package": dep_name,
-                    "spec_name": spec_decl_name,
+                    "spec_name": f"pkgconfig({dep_name})",
                     "upstream_version": u_ver,
                     "spec_version": None,
                     "comparator": u_op,
-                    "type": "unversioned",
+                    "type": "missing",
                     "build_system": active_build_system
                 })
-        elif not bumps_only and u_req and u_ver and re.match(r"^[0-9]", u_ver):
-            drifts.append({
-                "package": dep_name,
-                "spec_name": f"pkgconfig({dep_name})",
-                "upstream_version": u_ver,
-                "spec_version": None,
-                "comparator": u_op,
-                "type": "missing",
-                "build_system": active_build_system
-            })
 
     # 4. If package uses Python (%pyproject_wheel), audit pyproject.toml
     if has_python or active_build_system == "python":
         pyproject_content = None
-        py_local = os.path.join(package_dir, "pyproject.toml")
-        if os.path.isfile(py_local):
-            try:
-                with open(py_local, "r", encoding="utf-8", errors="replace") as f:
-                    pyproject_content = f.read()
-            except Exception:
-                pass
-        else:
-            clone_dir = find_obs_scm_clone_dir(package_dir)
-            if clone_dir and os.path.isfile(os.path.join(clone_dir, "pyproject.toml")):
-                try:
-                    with open(os.path.join(clone_dir, "pyproject.toml"), "r", encoding="utf-8", errors="replace") as f:
-                        pyproject_content = f.read()
-                except Exception:
-                    pass
-        if not pyproject_content:
-            archives = [f for f in os.listdir(package_dir) if f.endswith((".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst"))]
-            if archives:
-                try:
-                    from upgrade.tarball import TarballUpgradeHelper
-                    archive_path = os.path.join(package_dir, sorted(archives)[-1])
-                    pyproject_content = TarballUpgradeHelper.extract_member_content(archive_path, "pyproject.toml", package_dir=package_dir)
-                except Exception:
-                    pass
+        py_strat = PythonBuildStrategy()
+        py_res = py_strat.find_build_file_content(package_dir)
+        if py_res:
+            pyproject_content, _ = py_res
 
         if pyproject_content:
             py_deps = parse_python_dependencies(pyproject_content)
@@ -1163,14 +1208,8 @@ def record_drift_changelog(package_dir: str, fixed_drifts: List[Dict], on_log: O
     build_systems = list(dict.fromkeys(d.get("build_system", "meson") for d in fixed_drifts))
     file_names = []
     for bs in build_systems:
-        if bs == "cmake":
-            file_names.append("CMakeLists.txt")
-        elif bs == "autotools":
-            file_names.append("configure.ac")
-        elif bs == "python":
-            file_names.append("pyproject.toml")
-        else:
-            file_names.append("meson.build")
+        strat = get_build_system_strategy(bs)
+        file_names.append(strat.build_file_name if strat else "meson.build")
 
     import textwrap
     files_str = " and ".join(file_names)
