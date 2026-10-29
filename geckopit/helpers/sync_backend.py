@@ -27,6 +27,9 @@ from pathlib import Path
 _ssh_mux_dir = None
 _ssh_mux_lock = threading.Lock()
 
+# Guarantee module identity across relative and absolute imports
+sys.modules['helpers.sync_backend'] = sys.modules[__name__]
+
 def setup_ssh_multiplexing():
     """
     Initializes a session-scoped OpenSSH multiplexing directory and sets GIT_SSH_COMMAND
@@ -2307,10 +2310,10 @@ def check_single_package_full(pkg_dir=".", stable_branch=None, unstable_branch=N
     # 1. Fetch latest repository state and pool sync metrics once
     _, sync = check_repo_sync(repo_name, st_branch, unst_branch, parent_dir)
     try:
-        from helpers import pool_submit
+        import pool_submit
         sync["pool_sr"] = pool_submit.get_package_pool_submission_status(
             repo_name,
-            target_project=None,
+            target_project="openSUSE:Factory",
             pkg_dir=pkg_dir,
             stable_branch=st_branch
         )

@@ -1626,6 +1626,49 @@ class TestSyncWindow(unittest.TestCase):
             self.assertIn("Ahead of Gitea Pool by 2 commits", markup)
             mock_win.submit_pool_btn.set_sensitive.assert_called_with(True)
 
+    def test_update_detail_sync_ui_in_sync_with_external_pending_sr(self):
+        """Verifies that when a package is in sync with central pool (pool_ahead == 0) but has an active pending SR from an external project, the SR is displayed."""
+        mock_win = mock.Mock()
+        mock_win.current_selected_package = 'AppStream'
+        mock_win.stable_b = 'factory'
+        mock_win.default_target_project = 'openSUSE:Factory'
+        mock_win.stable_pool_lbl = mock.Mock()
+        mock_win.pull_pool_btn = mock.Mock()
+        mock_win.submit_pool_btn = mock.Mock()
+        mock_win.unstable_branch_lbl = mock.Mock()
+        mock_win.catchup_merge_btn = mock.Mock()
+        mock_win.create_pr_btn = mock.Mock()
+        mock_win.get_mapped_worktree_path.return_value = '/mock/AppStream'
+
+        mock_win.package_data = {
+            'AppStream': {
+                'sync': {
+                    'pool_ahead': 0,
+                    'pool_behind': 0,
+                    'pool_status': 'In Sync',
+                    'pool_sr': {
+                        'status': 'pending',
+                        'request_id': '1393571',
+                        'request': {
+                            'id': '1393571',
+                            'state': 'review',
+                            'source_project': 'KDE:Qt6',
+                            'target_project': 'openSUSE:Factory'
+                        }
+                    }
+                },
+                'pr': {'has_pr': False, 'prs': []}
+            }
+        }
+
+        with mock.patch('geckopit.SyncWindow.get_git_head_file', return_value='/mock/AppStream/HEAD'):
+            with mock.patch('geckopit.SyncWindow.read_git_branch_from_head_file', return_value='factory'):
+                SyncWindow.update_detail_sync_ui(mock_win, 'AppStream')
+                markup = mock_win.stable_pool_lbl.set_markup.call_args[0][0]
+                self.assertIn('Pending Submit Request #1393571', markup)
+                self.assertIn('KDE:Qt6', markup)
+                mock_win.submit_pool_btn.set_sensitive.assert_called_with(False)
+
     def test_update_detail_sync_ui_branch_stream_pr(self):
         mock_win = mock.Mock()
         mock_win.current_selected_package = "dimstar/vlc"

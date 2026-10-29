@@ -2357,12 +2357,13 @@ class SyncWindow(Adw.ApplicationWindow):
         if isinstance(known_nip, (set, list)):
             kwargs["known_not_in_pool"] = known_nip
 
+        target_prj = getattr(self, "default_target_project", "openSUSE:Factory") or "openSUSE:Factory"
         if force_refresh:
             short_repo = repo.split("/")[-1]
             try:
                 repo_p = os.path.join(self.stable_p, repo) if getattr(self, "stable_p", None) else None
                 s_prj = pool_submit.resolve_source_obs_project(repo_p, default="") if repo_p else None
-                live_reqs = pool_submit.get_package_pending_obs_requests(repo, target_project=None, source_project=s_prj)
+                live_reqs = pool_submit.get_package_pending_obs_requests(repo, target_project=target_prj, source_project=s_prj)
                 if hasattr(self, "obs_pending_requests") and isinstance(self.obs_pending_requests, dict):
                     self.obs_pending_requests[short_repo] = live_reqs
                     self.obs_pending_requests[repo] = live_reqs
@@ -2376,12 +2377,12 @@ class SyncWindow(Adw.ApplicationWindow):
         has_pending_in_cache = bool(
             hasattr(self, "obs_pending_requests") and
             isinstance(self.obs_pending_requests, dict) and
-            (repo in self.obs_pending_requests or short_repo in self.obs_pending_requests)
+            bool(self.obs_pending_requests.get(repo) or self.obs_pending_requests.get(short_repo))
         )
         if data.get("pool_ahead", 0) > 0 or data.get("is_osc", False) or getattr(self, "is_scratch", False) or has_pending_in_cache:
             data["pool_sr"] = pool_submit.get_package_pool_submission_status(
                 repo,
-                target_project=None,
+                target_project=target_prj,
                 source_project=s_prj,
                 pending_requests=getattr(self, "obs_pending_requests", None),
                 accepted_requests=getattr(self, "obs_accepted_requests", None),
@@ -4747,6 +4748,25 @@ class SyncWindow(Adw.ApplicationWindow):
                 active_br = "factory"
             short_name = package_name.split("/")[-1]
 
+            target_prj = getattr(self, "default_target_project", "openSUSE:Factory") or "openSUSE:Factory"
+            sr_status = sync.get("pool_sr")
+            if not sr_status and (pool_ahead > 0 or pool_status == "OSC Managed"):
+                s_prj = pool_submit.resolve_source_obs_project(repo_path, default="") if repo_path else None
+                sr_status = pool_submit.get_package_pool_submission_status(
+                    package_name,
+                    target_project=target_prj,
+                    source_project=s_prj,
+                    pending_requests=getattr(self, "obs_pending_requests", None),
+                    accepted_requests=getattr(self, "obs_accepted_requests", None),
+                    pkg_dir=repo_path,
+                    stable_branch=getattr(self, "stable_b", "factory"),
+                    check_srcmd5=False
+                )
+                if package_name in self.package_data and "sync" in self.package_data[package_name]:
+                    self.package_data[package_name]["sync"]["pool_sr"] = sr_status
+                    if hasattr(self, "update_row_ui"):
+                        self.update_row_ui(package_name)
+
             # 1. Check if currently checked out on a non-default stream branch (e.g. leap-16.1)
             matching_stream_pr = None
             if active_br and active_br != self.stable_b:
@@ -4804,98 +4824,42 @@ class SyncWindow(Adw.ApplicationWindow):
                 self.pull_pool_btn.set_sensitive(True)
                 if hasattr(self, "submit_pool_btn"):
                     self.submit_pool_btn.set_sensitive(False)
-            elif pool_ahead > 0:
-                self.pull_pool_btn.set_sensitive(False)
-                sr_status = sync.get("pool_sr")
-                if not sr_status:
-                    sr_status = pool_submit.get_package_pool_submission_status(
-                        package_name,
-                        target_project="openSUSE:Factory",
-                        pending_requests=getattr(self, "obs_pending_requests", None),
-                        accepted_requests=getattr(self, "obs_accepted_requests", None),
-                        pkg_dir=repo_path,
-                        stable_branch=getattr(self, "stable_b", "factory"),
-                        check_srcmd5=False
-                    )
-                    if package_name in self.package_data and "sync" in self.package_data[package_name]:
-                        self.package_data[package_name]["sync"]["pool_sr"] = sr_status
-                        if hasattr(self, "update_row_ui"):
-                            self.update_row_ui(package_name)
+            elif sr_status and sr_status.get("status") in ("pending", "pending_outdated", "accepted_pending_sync"):
+                req = sr_status.get("request", {})
+                req_id = req.get("id") or sr_status.get("request_id")
+                st = req.get("state") or sr_status.get("state", "review")
+                src = req.get("source_project") or sr_status.get("source_project", "Devel")
+                tgt = req.get("target_project") or sr_status.get("target_project", target_prj)
 
                 if sr_status.get("status") == "pending_outdated":
-                    req = sr_status.get("request", {})
-                    req_id = req.get("id")
-                    st = req.get("state", "review")
-                    src = req.get("source_project", "GNOME:Factory")
-                    p1_text = f"📤 <span weight='bold' foreground='#3584e4'>Pending SR #{req_id} Outdated</span> ({st} in Factory, newer changes in {src})"
+                    p1_text = f"📤 <span weight='bold' foreground='#3584e4'>Pending SR #{req_id} Outdated</span> ({st} in {tgt}, newer changes in {src})"
                     if hasattr(self, "submit_pool_btn"):
                         self.submit_pool_btn.set_sensitive(True)
                         self.submit_pool_btn.set_label("📤 Supersede SR")
                         self.submit_pool_btn.set_tooltip_text(f"Submit Request #{req_id} has outdated sources. Click to supersede #{req_id} with latest sources via osc sr")
                 elif sr_status.get("status") == "pending":
-                    req = sr_status.get("request", {})
-                    req_id = req.get("id")
-                    st = req.get("state", "review")
-                    src = req.get("source_project", "GNOME:Factory")
-                    p1_text = f"⏳ <span weight='bold' foreground='#e5a50a'>Pending Submit Request #{req_id}</span> ({st} from {src})"
+                    p1_text = f"⏳ <span weight='bold' foreground='#e5a50a'>Pending Submit Request #{req_id}</span> ({st} from {src} ➔ {tgt})"
                     if hasattr(self, "submit_pool_btn"):
                         self.submit_pool_btn.set_sensitive(False)
                         self.submit_pool_btn.set_label("📤 Submit Pool")
-                        self.submit_pool_btn.set_tooltip_text(f"Submit Request #{req_id} ({st}) is already pending in openSUSE:Factory and up-to-date")
+                        self.submit_pool_btn.set_tooltip_text(f"Submit Request #{req_id} ({st}) is already pending in {tgt} and up-to-date")
                 elif sr_status.get("status") == "accepted_pending_sync":
-                    req = sr_status.get("request", {})
-                    req_id = req.get("id")
-                    p1_text = f"⏳ <span weight='bold' foreground='#2ec27e'>Submit Request #{req_id} Accepted</span> (awaiting central pool sync)"
+                    p1_text = f"⏳ <span weight='bold' foreground='#2ec27e'>Submit Request #{req_id} Accepted in {tgt}</span> (awaiting sync to central pool)"
                     if hasattr(self, "submit_pool_btn"):
                         self.submit_pool_btn.set_sensitive(False)
                         self.submit_pool_btn.set_label("📤 Submit Pool")
                         self.submit_pool_btn.set_tooltip_text(f"Submit Request #{req_id} was already accepted; awaiting backend mirror to central pool")
-                else:
-                    p1_text = f"📤 <span weight='bold' foreground='#3584e4'>Ahead of Gitea Pool by {pool_ahead} commit{a_s}</span> (Submit needed)"
-                    if hasattr(self, "submit_pool_btn"):
-                        self.submit_pool_btn.set_sensitive(True)
-                        self.submit_pool_btn.set_label("📤 Submit Pool")
-                        self.submit_pool_btn.set_tooltip_text("Submit package changes to openSUSE:Factory via osc sr")
+                self.pull_pool_btn.set_sensitive(False)
+            elif pool_ahead > 0:
+                self.pull_pool_btn.set_sensitive(False)
+                p1_text = f"📤 <span weight='bold' foreground='#3584e4'>Ahead of Gitea Pool by {pool_ahead} commit{a_s}</span> (Submit needed)"
+                if hasattr(self, "submit_pool_btn"):
+                    self.submit_pool_btn.set_sensitive(True)
+                    self.submit_pool_btn.set_label("📤 Submit Pool")
+                    self.submit_pool_btn.set_tooltip_text("Submit package changes to openSUSE:Factory via osc sr")
             elif pool_status == "OSC Managed":
                 osc_prj = sync.get("osc_project") or "OBS"
-                sr_status = sync.get("pool_sr")
-                if not sr_status:
-                    repo_path = os.path.join(self.stable_p, package_name) if getattr(self, "stable_p", None) else None
-                    sr_status = pool_submit.get_package_pool_submission_status(
-                        package_name,
-                        target_project=None,
-                        source_project=osc_prj,
-                        pending_requests=getattr(self, "obs_pending_requests", None),
-                        accepted_requests=getattr(self, "obs_accepted_requests", None),
-                        pkg_dir=repo_path,
-                        stable_branch=getattr(self, "stable_b", "factory"),
-                        check_srcmd5=False
-                    )
-                    if package_name in self.package_data and "sync" in self.package_data[package_name]:
-                        self.package_data[package_name]["sync"]["pool_sr"] = sr_status
-                        if hasattr(self, "update_row_ui"):
-                            self.update_row_ui(package_name)
-
-                if sr_status and sr_status.get("status") == "pending_outdated":
-                    req = sr_status.get("request", {})
-                    req_id = req.get("id")
-                    st = req.get("state", "review")
-                    tgt = req.get("target_project", "openSUSE:Factory")
-                    p1_text = f"📤 <span weight='bold' foreground='#3584e4'>Pending SR #{req_id} Outdated</span> ({st} in {tgt})"
-                elif sr_status and sr_status.get("status") == "pending":
-                    req = sr_status.get("request", {})
-                    req_id = req.get("id")
-                    st = req.get("state", "review")
-                    tgt = req.get("target_project", "openSUSE:Factory")
-                    p1_text = f"⏳ <span weight='bold' foreground='#e5a50a'>Pending Submit Request #{req_id}</span> ({st} ➔ {tgt})"
-                elif sr_status and sr_status.get("status") == "accepted_pending_sync":
-                    req = sr_status.get("request", {})
-                    req_id = req.get("id")
-                    tgt = req.get("target_project", "openSUSE:Factory")
-                    p1_text = f"⏳ <span weight='bold' foreground='#2ec27e'>Submit Request #{req_id} Accepted</span> (in {tgt})"
-                else:
-                    p1_text = f"<span foreground='#00d2ff' weight='bold'>📦 OSC Managed [{osc_prj}]</span>"
-
+                p1_text = f"<span foreground='#00d2ff' weight='bold'>📦 OSC Managed [{osc_prj}]</span>"
                 self.pull_pool_btn.set_sensitive(False)
                 if hasattr(self, "submit_pool_btn"):
                     self.submit_pool_btn.set_sensitive(False)
@@ -5652,12 +5616,13 @@ class SyncWindow(Adw.ApplicationWindow):
         has_pending_in_cache = bool(
             hasattr(self, "obs_pending_requests") and
             isinstance(self.obs_pending_requests, dict) and
-            (repo in self.obs_pending_requests or short_repo in self.obs_pending_requests)
+            bool(self.obs_pending_requests.get(repo) or self.obs_pending_requests.get(short_repo))
         )
         if data.get("pool_ahead", 0) > 0 or data.get("is_osc", False) or getattr(self, "is_scratch", False) or has_pending_in_cache:
+            target_prj = getattr(self, "default_target_project", "openSUSE:Factory") or "openSUSE:Factory"
             data["pool_sr"] = pool_submit.get_package_pool_submission_status(
                 repo,
-                target_project=None,
+                target_project=target_prj,
                 source_project=s_prj,
                 pending_requests=getattr(self, "obs_pending_requests", None),
                 accepted_requests=getattr(self, "obs_accepted_requests", None),

@@ -151,7 +151,30 @@ def render_single_package_dashboard(data):
             pool_behind = sync.get('pool_behind', 0)
             pool_ahead = sync.get('pool_ahead', 0)
             pool_status = sync.get('pool_status', 'unknown')
-            if pool_behind > 0 and pool_ahead > 0:
+
+            pool_sub = sync.get('pool_sr')
+            if not pool_sub and pool_ahead > 0:
+                pool_sub = pool_submit.get_package_pool_submission_status(
+                    repo,
+                    target_project="openSUSE:Factory",
+                    pkg_dir=data.get('pkg_dir'),
+                    stable_branch=data.get('stable_branch', 'factory')
+                )
+
+            if pool_sub and pool_sub.get("status") == "pending_outdated":
+                req = pool_sub["request"]
+                tgt = req.get("target_project", "openSUSE:Factory")
+                pool_str = f"{sb.CYAN}📤 Pending SR #{req['id']} is outdated (Newer changes in {req.get('source_project')}; supersede ready for {tgt}){sb.RESET}"
+            elif pool_sub and pool_sub.get("status") == "pending":
+                req = pool_sub["request"]
+                tgt = req.get("target_project", "openSUSE:Factory")
+                tgt_suffix = f" ➔ {tgt}" if tgt and tgt != "openSUSE:Factory" else ""
+                pool_str = f"{sb.YELLOW}⏳ Pending SR #{req['id']} ({req['state']} from {req.get('source_project')}{tgt_suffix}){sb.RESET}"
+            elif pool_sub and pool_sub.get("status") == "accepted_pending_sync":
+                req = pool_sub["request"]
+                tgt = req.get("target_project", "openSUSE:Factory")
+                pool_str = f"{sb.GREEN}⏳ SR #{req['id']} accepted in {tgt} (awaiting sync to central pool){sb.RESET}"
+            elif pool_behind > 0 and pool_ahead > 0:
                 b_s = 's' if pool_behind != 1 else ''
                 a_s = 's' if pool_ahead != 1 else ''
                 pool_str = f"{sb.RED}❌ Diverged (Behind {pool_behind} commit{b_s}, Ahead {pool_ahead} commit{a_s}){sb.RESET}"
@@ -160,23 +183,7 @@ def render_single_package_dashboard(data):
                 pool_str = f"{sb.YELLOW}📥 Behind central pool by {pool_behind} commit{b_s} (Pull needed){sb.RESET}"
             elif pool_ahead > 0:
                 a_s = 's' if pool_ahead != 1 else ''
-                pool_sub = pool_submit.get_package_pool_submission_status(
-                    repo,
-                    target_project="openSUSE:Factory",
-                    pkg_dir=data.get('pkg_dir'),
-                    stable_branch=data.get('stable_branch', 'factory')
-                )
-                if pool_sub["status"] == "pending_outdated":
-                    req = pool_sub["request"]
-                    pool_str = f"{sb.CYAN}📤 Pending SR #{req['id']} is outdated (Newer changes in {req.get('source_project')}; supersede ready){sb.RESET}"
-                elif pool_sub["status"] == "pending":
-                    req = pool_sub["request"]
-                    pool_str = f"{sb.YELLOW}⏳ Pending SR #{req['id']} ({req['state']} from {req.get('source_project')}){sb.RESET}"
-                elif pool_sub["status"] == "accepted_pending_sync":
-                    req = pool_sub["request"]
-                    pool_str = f"{sb.GREEN}⏳ SR #{req['id']} accepted (awaiting central pool sync){sb.RESET}"
-                else:
-                    pool_str = f"{sb.CYAN}📤 Ahead of central pool by {pool_ahead} commit{a_s} (Submit needed){sb.RESET}"
+                pool_str = f"{sb.CYAN}📤 Ahead of central pool by {pool_ahead} commit{a_s} (Submit needed){sb.RESET}"
             elif pool_status == 'OSC Managed':
                 osc_prj = sync.get('osc_project') or 'OBS'
                 pool_sub = sync.get('pool_sr')
