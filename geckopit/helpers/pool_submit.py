@@ -1429,7 +1429,7 @@ def submit_package_to_pool(
             )
             unpushed = int(ahead_res.stdout.strip() or "0")
             if unpushed > 0:
-                print(f"ℹ️  Note: Local branch is ahead of origin/{active_branch} by {unpushed} unpushed commit('s' if unpushed != 1 else ''). Submission will act on the pushed state on origin.", file=sys.stderr)
+                print(f"ℹ️  Note: Local branch is ahead of origin/{active_branch} by {unpushed} unpushed commit{'s' if unpushed != 1 else ''}. Submission will act on the pushed state on origin.", file=sys.stderr)
         except Exception:
             pass
 
@@ -1446,7 +1446,7 @@ def submit_package_to_pool(
             pass
 
         if pool_ahead == 0 and not force:
-            return False, f"Package '{package_name}' on branch '{active_branch}' is already in sync with central pool ({pool_ahead} commits ahead)."
+            return False, f"Package '{package_name}' on branch '{active_branch}' is already in sync with central pool."
 
         description = message or extract_pool_changes(package_dir, stable_branch=active_branch)
         title = message.splitlines()[0] if message else ""
@@ -1555,7 +1555,7 @@ def submit_package_to_pool(
         )
         unpushed = int(ahead_res.stdout.strip() or "0")
         if unpushed > 0:
-            print(f"ℹ️  Note: Local branch is ahead of origin/{active_branch} by {unpushed} unpushed commit('s' if unpushed != 1 else ''). Submission will act on the pushed state on origin.", file=sys.stderr)
+            print(f"ℹ️  Note: Local branch is ahead of origin/{active_branch} by {unpushed} unpushed commit{'s' if unpushed != 1 else ''}. Submission will act on the pushed state on origin.", file=sys.stderr)
     except Exception:
         pass
 
