@@ -16,6 +16,11 @@ for p in [GECKOPIT_DIR, HELPERS_DIR]:
         sys.path.insert(0, p)
 
 from upgrade.changelog import (
+    BaseChangelogStrategy,
+    GnomeNewsStrategy,
+    MarkdownChangelogStrategy,
+    FallbackChangelogStrategy,
+    detect_strategy,
     clean_trailing_issue_ref,
     clean_leading_issue_ref,
     normalize_leading_cve,
@@ -576,6 +581,53 @@ Monday, October 5, 2026
         self.assertIn("  * Updated translations.", result)
         self.assertNotIn("Chinese (Taiwan)", result)
         self.assertNotIn("Greek, Modern", result)
+
+
+    def test_strategy_detection(self):
+        # GNOME NEWS
+        strat_gnome = detect_strategy("+++ b/NEWS\n+51.0\n+====\n* Fixed crash")
+        self.assertIsInstance(strat_gnome, GnomeNewsStrategy)
+
+        # Markdown changelog
+        strat_md = detect_strategy("--- a/CHANGELOG.md\n+++ b/CHANGELOG.md\n## [1.2.0] - 2026-10-20")
+        self.assertIsInstance(strat_md, MarkdownChangelogStrategy)
+
+        # Markdown history
+        strat_hist = detect_strategy("--- a/HISTORY.md\n+++ b/HISTORY.md\n* Version 51.0.9 (2026-10-11)")
+        self.assertIsInstance(strat_hist, MarkdownChangelogStrategy)
+
+        # Fallback for plain unformatted text
+        strat_fallback = detect_strategy("some random text with no headers")
+        self.assertIsInstance(strat_fallback, FallbackChangelogStrategy)
+
+    def test_gnome_news_strategy_bullet_immunity(self):
+        strat = GnomeNewsStrategy()
+        # In GNOME NEWS, bullets are NEVER release boundaries
+        self.assertFalse(strat.is_release_header("  - #2976 (CVE-2026-118598) foo", "- #2976 (CVE-2026-118598) foo"))
+        self.assertFalse(strat.is_release_header("* Version 51.0", "* Version 51.0"))
+        self.assertFalse(strat.is_release_header("* Bugs fixed:", "* Bugs fixed:"))
+        self.assertFalse(strat.is_release_header("  - !2202 Do not focus", "!2202 Do not focus"))
+
+        # Non-bullets are release boundaries
+        self.assertTrue(strat.is_release_header("51.2 - October 29, 2026", "51.2 - October 29, 2026"))
+        self.assertTrue(strat.is_release_header("News in 299.8.0, 2026-10-15", "News in 299.8.0, 2026-10-15"))
+        self.assertTrue(strat.is_release_header("Overview of changes leading to 15.0.0", "Overview of changes leading to 15.0.0"))
+
+    def test_markdown_strategy_headings_and_bullets(self):
+        strat = MarkdownChangelogStrategy()
+        # ATX headings
+        self.assertTrue(strat.is_release_header("## [1.2.0] - 2026-10-20", "## [1.2.0] - 2026-10-20"))
+        self.assertTrue(strat.is_release_header("## 1.2.0", "## 1.2.0"))
+
+        # Top-level version bullets
+        self.assertTrue(strat.is_release_header("* Version 51.0.9 (2026-10-11)", "* Version 51.0.9 (2026-10-11)"))
+        self.assertTrue(strat.is_release_header("* [1.2.0] - 2026-10-20", "* [1.2.0] - 2026-10-20"))
+
+        # Indented bullets or issue bullets are NOT release headers
+        self.assertFalse(strat.is_release_header("  * Drop dead X11 code", "Drop dead X11 code"))
+        self.assertFalse(strat.is_release_header("* #1234 Fixed bug", "* #1234 Fixed bug"))
+        self.assertFalse(strat.is_release_header("* Fixed crash", "* Fixed crash"))
+
 
 
 if __name__ == '__main__':

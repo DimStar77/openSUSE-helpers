@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
 openSUSE Package Changelog Formatter Library.
-Provides strict 79-column multi-level bullet wrapping and upstream NEWS/ChangeLog parsing.
+Provides strict 79-column multi-level bullet wrapping, strategy-based upstream
+NEWS/ChangeLog parsing, and contributor/CVE sanitization.
 Shared across all Geckopit upgrade engines and standalone packaging tools.
 """
 
 import re
 import textwrap
+from abc import ABC, abstractmethod
 from typing import Optional, List, Tuple
 
 CHANGELOG_WRAP_WIDTH = 79
@@ -31,7 +33,7 @@ CHANGELOG_CANDIDATES = [
 ]
 
 RE_DOC_TITLE = re.compile(
-    r'^#*\s*(history(?:\s+of\s+versions?)?|changelog|news|release\s*notes|releases)\s*#*$',
+    r"^#*\s*(history(?:\s+of\s+versions?)?|changelog|news|release\s*notes|releases)\s*#*$",
     re.IGNORECASE
 )
 
@@ -71,6 +73,7 @@ RE_DATE_HEADER = re.compile(
 RE_UNDERLINE = re.compile(r'^[=\-~_]{2,}$')
 RE_BULLET = re.compile(r'^(\s*)([*•\-+])\s+(.*)')
 
+
 def is_date_line(line_content: str, stripped_text: str) -> bool:
     """Detects whether a line in an upstream NEWS diff represents a release date header."""
     if not stripped_text or RE_BULLET.match(line_content):
@@ -78,8 +81,12 @@ def is_date_line(line_content: str, stripped_text: str) -> bool:
     clean = stripped_text.strip("()[]~- ")
     return bool(RE_DATE_HEADER.match(clean))
 
+
 def is_release_header_line(line_content: str, stripped_text: str) -> bool:
-    """Detects whether a line in an upstream NEWS/ChangeLog/HISTORY diff represents a release section header."""
+    """
+    Detects whether a line in an upstream NEWS/ChangeLog/HISTORY diff represents a release section header.
+    Conservative fallback implementation used when no specialized strategy is active.
+    """
     if not stripped_text:
         return False
     if RE_DOC_TITLE.match(stripped_text):
@@ -143,29 +150,6 @@ def wrap_bullet(text: str, level: int = 1, width: int = CHANGELOG_WRAP_WIDTH) ->
     )
     return wrapper.fill(text)
 
-
-def check_retrospective_news_changes(diff_text: str) -> bool:
-    """
-    Returns True if the upstream NEWS diff contains additions to older release sections
-    beyond the primary/first release section.
-    """
-    seen_first = False
-    past_first = False
-    for line in diff_text.splitlines():
-        if line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
-            continue
-        line_content = line[1:] if len(line) > 1 else ""
-        s = line_content.strip()
-        if RE_DOC_TITLE.match(s):
-            continue
-        if (line.startswith(" ") or line.startswith("+")) and is_release_header_line(line_content, s):
-            if seen_first:
-                past_first = True
-            else:
-                seen_first = True
-        if past_first and line.startswith("+") and s:
-            return True
-    return False
 
 def clean_trailing_issue_ref(text: str) -> str:
     """
@@ -290,7 +274,6 @@ def build_changelog_from_items(
     Useful for any upgrade engine (OBS SCM, PyPI, Cargo, Git release notes).
     """
     entries = []
-    # Level 0 Header
     has_changelog = bool(items) or has_translations
     if has_changelog:
         entries.append(wrap_bullet(f"Update to version {target_version}:", level=0, width=width))
@@ -314,146 +297,316 @@ def build_changelog_from_items(
     return "\n".join(entries)
 
 
+# ==============================================================================
+# Strategy Pattern: Modular Format-Specific Upstream Changelog Parsers
+# ==============================================================================
+
+class BaseChangelogStrategy(ABC):
+    """Abstract base strategy for parsing upstream release notes into structured sections."""
+
+    name: str = "base"
+
+    @abstractmethod
+    def can_handle(self, text: str) -> bool:
+        """Returns True if this strategy can confidently handle the given text format."""
+        pass
+
+    @abstractmethod
+    def is_release_header(self, line_content: str, stripped_text: str) -> bool:
+        """Determines if a line represents a release section boundary in this format."""
+        pass
+
+    def slice_target_release(self, diff_text: str) -> List[str]:
+        """
+        Extracts the lines belonging to the newest/primary release from a diff or raw text.
+        Halts once the boundary of an older release is reached.
+        """
+        raw_lines = []
+        seen_header = False
+        has_diff_markers = any(
+            l.startswith(('+++', '---', '@@')) or (l.startswith('+') and not l.startswith('+++'))
+            for l in diff_text.splitlines()[:15]
+        )
+
+        for line in diff_text.splitlines():
+            if line.startswith('+++') or line.startswith('---') or line.startswith('@@'):
+                continue
+            line_content = (line[1:] if len(line) > 1 else '') if has_diff_markers else line
+            s = line_content.strip()
+            line_indicator = line[0] if (has_diff_markers and line) else '+'
+            if (line_indicator in (' ', '+')) and self.is_release_header(line_content, s):
+                if seen_header:
+                    break
+                seen_header = True
+            if not has_diff_markers or line.startswith('+'):
+                raw_lines.append(line_content)
+
+        return raw_lines
+
+    def parse_sections(
+        self, raw_lines: List[str]
+    ) -> Tuple[List[Tuple[Optional[str], List[Tuple[int, str]]]], bool]:
+        """
+        Parses extracted release lines into structured sections:
+          returns (sections, has_translations)
+          where sections is a list of (category_header, [(sub_level, bullet_text), ...])
+        """
+        re_bullet = RE_BULLET
+
+        filtered_lines = []
+        in_translations = False
+        has_translations = False
+
+        for line in raw_lines:
+            s = line.strip()
+            if not s:
+                in_translations = False
+                continue
+            if self.is_release_header(line, s) or is_date_line(line, s) or RE_UNDERLINE.match(s) or RE_DOC_TITLE.match(s):
+                continue
+
+            clean_cat = s.lstrip('*•-+ #').strip()
+            if re.match(r'^(translation\s+updates?|translations?):?$', clean_cat, re.IGNORECASE) or clean_cat.lower().endswith("translation:"):
+                has_translations = True
+                in_translations = True
+                continue
+
+            if in_translations:
+                if (clean_cat.endswith(":") and not re.match(r'^(translation\s+updates?|translations?):?$', clean_cat, re.IGNORECASE)) or self.is_release_header(line, s):
+                    in_translations = False
+                else:
+                    continue
+
+            if re.match(r'^[A-Z][a-zA-Z\s.-]+<[^>]+>:$', s):
+                continue
+
+            filtered_lines.append(line)
+
+        sections: List[Tuple[Optional[str], List[Tuple[int, str]]]] = []
+        current_header: Optional[str] = None
+        current_bullets: List[Tuple[int, str]] = []
+        current_parent_bullet: Optional[str] = None
+
+        i = 0
+        n = len(filtered_lines)
+        while i < n:
+            line = filtered_lines[i]
+            s = line.strip()
+            m = re_bullet.match(line)
+
+            if not m:
+                is_header = False
+                if s.endswith(":"):
+                    is_header = True
+                elif s.startswith('#'):
+                    # Markdown category heading like '### Added' or '### Fixed'
+                    is_header = True
+                elif i + 1 < n and re_bullet.match(filtered_lines[i + 1]):
+                    is_header = True
+
+                if is_header:
+                    if current_bullets or current_header:
+                        sections.append((current_header, current_bullets))
+                        current_bullets = []
+                    current_header = s.strip('# ').rstrip(':').strip()
+                    current_parent_bullet = None
+                    i += 1
+                    continue
+                else:
+                    if current_bullets:
+                        sub_lvl, prev_txt = current_bullets[-1]
+                        current_bullets[-1] = (sub_lvl, prev_txt + ' ' + s)
+                    i += 1
+                    continue
+            else:
+                indent_spaces = len(m.group(1))
+                bullet_char = m.group(2)
+                bullet_text = m.group(3).strip()
+
+                i += 1
+                while i < n:
+                    next_line = filtered_lines[i]
+                    next_s = next_line.strip()
+                    if re_bullet.match(next_line):
+                        break
+                    if (next_s.endswith(':') and not re_bullet.match(next_line)) or (
+                        i + 1 < n and re_bullet.match(filtered_lines[i + 1]) and not re_bullet.match(next_line)
+                    ):
+                        if len(next_line) - len(next_line.lstrip()) > indent_spaces:
+                            bullet_text += ' ' + next_s
+                            i += 1
+                            continue
+                        break
+                    bullet_text += ' ' + next_s
+                    i += 1
+
+                if re.match(r'^(translation\s+updates?|translations?):?', bullet_text, re.IGNORECASE) or re.search(r'updated?\s+.*translations?', bullet_text, re.IGNORECASE):
+                    has_translations = True
+                    continue
+
+                bullet_text = clean_bullet_text(bullet_text)
+
+                sub_level = 1
+                if current_header:
+                    if bullet_char == '-' and indent_spaces >= 2 and current_parent_bullet:
+                        sub_level = 2
+                    elif bullet_text.endswith(':'):
+                        sub_level = 1
+                        current_parent_bullet = bullet_text
+                    else:
+                        sub_level = 1
+                        current_parent_bullet = None
+                else:
+                    if bullet_text.endswith(':'):
+                        current_parent_bullet = bullet_text
+                    elif indent_spaces >= 2 and current_parent_bullet:
+                        sub_level = 2
+
+                current_bullets.append((sub_level, bullet_text))
+
+        if current_header or current_bullets:
+            sections.append((current_header, current_bullets))
+
+        return sections, has_translations
+
+
+class GnomeNewsStrategy(BaseChangelogStrategy):
+    """
+    Strategy for traditional GNOME, GNU, and plaintext NEWS / ChangeLog files.
+    Identifies releases by version headers and underlines (=== or ---).
+    In traditional NEWS, release headers are NEVER bullet points.
+    """
+
+    name = "gnome_news"
+
+    def can_handle(self, text: str) -> bool:
+        if re.search(r'^\+{3}\s+[ab]/(?:.*(?:NEWS|ChangeLog))\b', text, re.MULTILINE):
+            return True
+        if re.search(r'^\+?(?:Overview\s+of\s+changes|News\s+in|New\s+in|Changes\s+in)\b', text, re.MULTILINE | re.IGNORECASE):
+            return True
+        if re.search(r'^[=\-~_]{2,}$', text, re.MULTILINE):
+            return True
+        return False
+
+    def is_release_header(self, line_content: str, stripped_text: str) -> bool:
+        if not stripped_text:
+            return False
+        # In traditional GNOME NEWS, release headers are NEVER bullet points
+        if RE_BULLET.match(line_content):
+            return False
+        if RE_DOC_TITLE.match(stripped_text):
+            return False
+        if re.search(r'\b(?:CVE|GHSA)-\d+', stripped_text, re.IGNORECASE):
+            return False
+        return bool(RE_RELEASE_HEADER.match(stripped_text) or RE_VER_HEADER.match(stripped_text))
+
+
+class MarkdownChangelogStrategy(BaseChangelogStrategy):
+    """
+    Strategy for Markdown-based changelogs (Keep-a-Changelog, GitHub releases, HISTORY.md).
+    Recognizes ATX headings ('## [1.2.0]') and top-level version bullets ('* Version 51.0').
+    """
+
+    name = "markdown"
+
+    def can_handle(self, text: str) -> bool:
+        if re.search(r'^\+{3}\s+[ab]/(?:.*)\.(?:md|rst)\b', text, re.MULTILINE | re.IGNORECASE):
+            return True
+        if re.search(r'^\+?#{1,4}\s+(?:\[?[vV]?\d+|\b(?:Changelog|History|Releases)\b)', text, re.MULTILINE | re.IGNORECASE):
+            return True
+        if re.search(r'^\+?[*•\-+]\s+(?:Version|Release|\[[vV]?\d+\])\s+\d+', text, re.MULTILINE | re.IGNORECASE):
+            return True
+        return False
+
+    def is_release_header(self, line_content: str, stripped_text: str) -> bool:
+        if not stripped_text:
+            return False
+        if RE_DOC_TITLE.match(stripped_text):
+            return False
+        if re.search(r'\b(?:CVE|GHSA)-\d+', stripped_text, re.IGNORECASE):
+            return False
+
+        # ATX Markdown headings (e.g. '## [1.2.0] - 2026-10-20', '## 1.2.0')
+        m_heading = re.match(r'^#{1,4}\s+(.*)', stripped_text)
+        if m_heading:
+            clean = m_heading.group(1).strip()
+            clean_bracket = re.sub(r'^\[([^\]]+)\]', r'\g<1>', clean)
+            return bool(
+                RE_RELEASE_HEADER.match(clean)
+                or RE_VER_HEADER.match(clean)
+                or RE_VER_HEADER.match(clean_bracket)
+            )
+
+        # Top-level Markdown bulleted headers (e.g. '* Version 51.0.9 (2026-10-11)', '* [1.2.0] - 2026-10-20')
+        m_bullet = RE_BULLET.match(line_content)
+        if m_bullet and len(m_bullet.group(1)) == 0:
+            text = m_bullet.group(3).strip()
+            if text.startswith(('#', '!', 'gh#', 'glgo#', 'bgo#')):
+                return False
+            clean_bracket = re.sub(r'^\[([^\]]+)\]', r'\g<1>', text)
+            return bool(
+                RE_RELEASE_HEADER.match(text)
+                or RE_VER_HEADER.match(text)
+                or RE_VER_HEADER.match(clean_bracket)
+            )
+
+        return False
+
+
+class FallbackChangelogStrategy(BaseChangelogStrategy):
+    """Conservative fallback strategy for unclassified or ambiguous upstream changelog formats."""
+
+    name = "fallback"
+
+    def can_handle(self, text: str) -> bool:
+        return True
+
+    def is_release_header(self, line_content: str, stripped_text: str) -> bool:
+        return is_release_header_line(line_content, stripped_text)
+
+
+ALL_STRATEGIES: List[BaseChangelogStrategy] = [
+    MarkdownChangelogStrategy(),
+    GnomeNewsStrategy(),
+    FallbackChangelogStrategy(),
+]
+
+
+def detect_strategy(text: str) -> BaseChangelogStrategy:
+    """Inspects diff or release text and returns the most appropriate changelog strategy."""
+    for s in ALL_STRATEGIES:
+        if s.can_handle(text):
+            return s
+    return ALL_STRATEGIES[-1]
+
+
 def format_changelog_entry(
     diff_text: str,
     target_version: str,
     dropped_patches: Optional[List[str]] = None,
     meson_deps_updated: bool = False,
-    width: int = CHANGELOG_WRAP_WIDTH
+    width: int = CHANGELOG_WRAP_WIDTH,
+    strategy: Optional[BaseChangelogStrategy] = None
 ) -> str:
     """
     Parses an upstream NEWS/ChangeLog diff and produces openSUSE-compliant
     changelog formatting wrapped strictly at width characters with multi-level hierarchy.
     """
-    re_bullet = RE_BULLET
+    if not diff_text or not diff_text.strip():
+        return build_changelog_from_items(
+            [],
+            target_version=target_version,
+            dropped_patches=dropped_patches,
+            has_translations=False,
+            meson_deps_updated=meson_deps_updated,
+            width=width
+        )
 
-    raw_lines = []
-    seen_header = False
-    for line in diff_text.splitlines():
-        if line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
-            continue
-        line_content = line[1:] if len(line) > 1 else ""
-        s = line_content.strip()
-        if (line.startswith(" ") or line.startswith("+")) and is_release_header_line(line_content, s):
-            if seen_header:
-                break
-            seen_header = True
-        if line.startswith("+"):
-            raw_lines.append(line[1:])
+    if strategy is None:
+        strategy = detect_strategy(diff_text)
 
-    filtered_lines = []
-    in_translations = False
-    has_translations = False
-
-    for line in raw_lines:
-        s = line.strip()
-        if not s:
-            in_translations = False
-            continue
-        if is_release_header_line(line, s) or is_date_line(line, s) or RE_UNDERLINE.match(s) or RE_DOC_TITLE.match(s):
-            continue
-
-        clean_cat = s.lstrip('*•-+ #').strip()
-        # Standalone or bulleted translation section header (e.g. 'Translations:', '* Translation updates:')
-        if re.match(r'^(translation\s+updates?|translations?):?$', clean_cat, re.IGNORECASE) or clean_cat.lower().endswith("translation:"):
-            has_translations = True
-            in_translations = True
-            continue
-
-        if in_translations:
-            if (clean_cat.endswith(":") and not re.match(r'^(translation\s+updates?|translations?):?$', clean_cat, re.IGNORECASE)) or is_release_header_line(line, s):
-                in_translations = False
-            else:
-                continue
-
-        # Skip raw author names or committer signatures (e.g. Author Name <email>:)
-        if re.match(r'^[A-Z][a-zA-Z\s.-]+<[^>]+>:$', s):
-            continue
-
-        filtered_lines.append(line)
-
-    sections: List[Tuple[Optional[str], List[Tuple[int, str]]]] = []
-    current_header: Optional[str] = None
-    current_bullets: List[Tuple[int, str]] = []
-    current_parent_bullet: Optional[str] = None
-
-    i = 0
-    n = len(filtered_lines)
-    while i < n:
-        line = filtered_lines[i]
-        s = line.strip()
-        m = re_bullet.match(line)
-
-        if not m:
-            is_header = False
-            if s.endswith(":"):
-                is_header = True
-            elif i + 1 < n and re_bullet.match(filtered_lines[i + 1]):
-                is_header = True
-
-            if is_header:
-                if current_bullets or current_header:
-                    sections.append((current_header, current_bullets))
-                    current_bullets = []
-                current_header = s.strip("# ").rstrip(":").strip()
-                current_parent_bullet = None
-                i += 1
-                continue
-            else:
-                if current_bullets:
-                    sub_lvl, prev_txt = current_bullets[-1]
-                    current_bullets[-1] = (sub_lvl, prev_txt + " " + s)
-                i += 1
-                continue
-        else:
-            indent_spaces = len(m.group(1))
-            bullet_char = m.group(2)
-            bullet_text = m.group(3).strip()
-
-            i += 1
-            while i < n:
-                next_line = filtered_lines[i]
-                next_s = next_line.strip()
-                if re_bullet.match(next_line):
-                    break
-                if (next_s.endswith(":") and not re_bullet.match(next_line)) or (
-                    i + 1 < n and re_bullet.match(filtered_lines[i + 1]) and not re_bullet.match(next_line)
-                ):
-                    if len(next_line) - len(next_line.lstrip()) > indent_spaces:
-                        bullet_text += " " + next_s
-                        i += 1
-                        continue
-                    break
-                bullet_text += " " + next_s
-                i += 1
-
-            # Check if this entire bullet was a translation update (including its multi-line continuations)
-            if re.match(r'^(translation\s+updates?|translations?):?', bullet_text, re.IGNORECASE) or re.search(r'updated?\s+.*translations?', bullet_text, re.IGNORECASE):
-                has_translations = True
-                continue
-
-            bullet_text = clean_bullet_text(bullet_text)
-
-            sub_level = 1
-            if current_header:
-                if bullet_char == "-" and indent_spaces >= 2 and current_parent_bullet:
-                    sub_level = 2
-                elif bullet_text.endswith(":"):
-                    sub_level = 1
-                    current_parent_bullet = bullet_text
-                else:
-                    sub_level = 1
-                    current_parent_bullet = None
-            else:
-                if bullet_text.endswith(":"):
-                    current_parent_bullet = bullet_text
-                elif indent_spaces >= 2 and current_parent_bullet:
-                    sub_level = 2
-
-            current_bullets.append((sub_level, bullet_text))
-
-    if current_header or current_bullets:
-        sections.append((current_header, current_bullets))
+    raw_lines = strategy.slice_target_release(diff_text)
+    sections, has_translations = strategy.parse_sections(raw_lines)
 
     structured_items: List[Tuple[int, str]] = []
     for header, bullets in sections:
@@ -461,10 +614,10 @@ def format_changelog_entry(
             _, b_txt = bullets[0]
             if b_txt:
                 b_txt = b_txt[0].upper() + b_txt[1:]
-            header_cap = header[0].upper() + header[1:] if header else ""
+            header_cap = header[0].upper() + header[1:] if header else ''
             structured_items.append((1, f"{header_cap}: {b_txt}"))
         elif header and bullets:
-            header_cap = header[0].upper() + header[1:] if header else ""
+            header_cap = header[0].upper() + header[1:] if header else ''
             structured_items.append((1, f"{header_cap}:"))
             for sub_lvl, b_txt in bullets:
                 lvl = 3 if sub_lvl == 2 else 2
@@ -472,9 +625,8 @@ def format_changelog_entry(
                     b_txt = b_txt[0].upper() + b_txt[1:]
                 structured_items.append((lvl, b_txt))
         elif header and not bullets:
-            # Standalone paragraph or single description note
             if len(sections) == 1:
-                header_clean = header.rstrip(":").strip()
+                header_clean = header.rstrip(':').strip()
                 if header_clean:
                     header_cap = header_clean[0].upper() + header_clean[1:]
                     structured_items.append((1, header_cap))
@@ -493,6 +645,36 @@ def format_changelog_entry(
         meson_deps_updated=meson_deps_updated,
         width=width
     )
+
+
+def check_retrospective_news_changes(
+    diff_text: str,
+    strategy: Optional[BaseChangelogStrategy] = None
+) -> bool:
+    """
+    Returns True if the upstream NEWS diff contains additions to older release sections
+    beyond the primary/first release section.
+    """
+    if strategy is None:
+        strategy = detect_strategy(diff_text)
+
+    seen_first = False
+    past_first = False
+    for line in diff_text.splitlines():
+        if line.startswith('+++') or line.startswith('---') or line.startswith('@@'):
+            continue
+        line_content = line[1:] if len(line) > 1 else ''
+        s = line_content.strip()
+        if RE_DOC_TITLE.match(s):
+            continue
+        if (line.startswith(' ') or line.startswith('+')) and strategy.is_release_header(line_content, s):
+            if seen_first:
+                past_first = True
+            else:
+                seen_first = True
+        if past_first and line.startswith('+') and s:
+            return True
+    return False
 
 
 def extract_appstream_notes(xml_path: str, version: Optional[str] = None) -> Optional[str]:
