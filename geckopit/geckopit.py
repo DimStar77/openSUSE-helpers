@@ -857,6 +857,61 @@ class SyncWindow(Adw.ApplicationWindow):
             if val.get("sync", {}).get("pool_status") == "Not in Pool"
         }
 
+    def reload_workspace_repositories(self):
+        """
+        Re-scans workspace directories on disk for added or removed packages,
+        updating self.repos, self.package_data, and the sidebar list rows seamlessly.
+        Returns (added_pkgs, removed_pkgs).
+        """
+        active_prof = self.config.get_active_profile()
+        stable_p = active_prof.get("stable_path", "")
+        unstable_p = active_prof.get("unstable_path", "")
+
+        factory_repos = set(sb.discover_workspace_packages(stable_p)) if stable_p else set()
+        next_repos = set(sb.discover_workspace_packages(unstable_p)) if unstable_p else set()
+
+        new_repos = sorted(list(factory_repos | next_repos))
+        old_repos_set = set(self.repos) if hasattr(self, "repos") and self.repos else set()
+        new_repos_set = set(new_repos)
+
+        added = sorted(list(new_repos_set - old_repos_set))
+        removed = sorted(list(old_repos_set - new_repos_set))
+
+        if not added and not removed:
+            return [], []
+
+        self.repos = new_repos
+
+        # Remove deleted packages from package_data
+        for pkg in removed:
+            self.package_data.pop(pkg, None)
+
+        # Add newly discovered packages to package_data
+        for pkg in added:
+            if pkg not in self.package_data:
+                self.package_data[pkg] = {
+                    "sync": {},
+                    "version": {},
+                    "pr": {},
+                    "worktree": {}
+                }
+
+        # Load any cached data for new packages if available
+        self.load_profile_cache()
+
+        # Update confirmed Not-in-Pool tracking
+        self.known_not_in_pool = {
+            pkg for pkg, val in self.package_data.items()
+            if val.get("sync", {}).get("pool_status") == "Not in Pool"
+        }
+
+        # Update sidebar list rows dynamically while preserving active selection
+        self.populate_sidebar_rows()
+        if hasattr(self, "master_list_box"):
+            self.master_list_box.invalidate_filter()
+
+        return added, removed
+
     def get_cache_path(self):
         # Sanitize workspace profile name to only allow safe alphanumeric/dash characters,
         # preventing path-traversal or directory bugs on names with slashes or colons.
@@ -914,6 +969,11 @@ class SyncWindow(Adw.ApplicationWindow):
                 merged_packages = dict(existing_packages)
                 merged_packages.update(self.package_data)
 
+                # Prune packages that no longer exist in the workspace
+                repos_list = getattr(self, "repos", None)
+                if isinstance(repos_list, (list, tuple, set)) and repos_list:
+                    merged_packages = {k: v for k, v in merged_packages.items() if k in repos_list}
+
                 active_ws = getattr(self.config, "active_workspace", "Default") if hasattr(self, "config") else "Default"
                 payload = json.dumps({
                     "profile": active_ws,
@@ -961,6 +1021,11 @@ class SyncWindow(Adw.ApplicationWindow):
 
                         merged_packages = dict(existing_packages)
                         merged_packages.update(data_copy)
+
+                        # Prune packages that no longer exist in the workspace
+                        repos_list = getattr(self, "repos", None)
+                        if isinstance(repos_list, (list, tuple, set)) and repos_list:
+                            merged_packages = {k: v for k, v in merged_packages.items() if k in repos_list}
 
                         payload = json.dumps({
                             "profile": active_ws,
@@ -1277,16 +1342,33 @@ class SyncWindow(Adw.ApplicationWindow):
 
         drawer_was_opened_by_user = self.terminal_drawer.get_visible()
 
+        # Check for newly added or deleted packages resulting from the sync or external checkouts
+        res = self.reload_workspace_repositories() if hasattr(self, "reload_workspace_repositories") else ([], [])
+        if isinstance(res, (tuple, list)) and len(res) == 2:
+            added_pkgs, removed_pkgs = res
+        else:
+            added_pkgs, removed_pkgs = [], []
+
         if ok and not failed:
-            if updated:
-                sorted_updated = sorted(updated)
-                pkg_str = ", ".join(sorted_updated[:4])
-                if len(sorted_updated) > 4:
-                    pkg_str += "..."
-                toast = Adw.Toast.new(f"✅ Synced {len(sorted_updated)} package(s): {pkg_str}")
+            if updated or added_pkgs:
+                if updated and not added_pkgs:
+                    sorted_updated = sorted(updated)
+                    pkg_str = ", ".join(sorted_updated[:4])
+                    if len(sorted_updated) > 4:
+                        pkg_str += "..."
+                    toast = Adw.Toast.new(f"✅ Synced {len(sorted_updated)} package(s): {pkg_str}")
+                elif added_pkgs and not updated:
+                    added_str = ", ".join(sorted(added_pkgs)[:4])
+                    if len(added_pkgs) > 4:
+                        added_str += "..."
+                    toast = Adw.Toast.new(f"✅ Discovered {len(added_pkgs)} new package(s): {added_str}")
+                else:
+                    toast = Adw.Toast.new(f"✅ Synced {len(updated)} package(s), discovered {len(added_pkgs)} new package(s)")
+
                 self.toast_overlay.add_toast(toast)
-                # Targeted refresh ONLY for the packages that actually changed!
-                for pkg in sorted_updated:
+                for pkg in (updated or []):
+                    self.refresh_single_package(pkg)
+                for pkg in (added_pkgs or []):
                     self.refresh_single_package(pkg)
             else:
                 toast = Adw.Toast.new("✅ Workspace is already up to date")
@@ -1325,6 +1407,9 @@ class SyncWindow(Adw.ApplicationWindow):
 
             for pkg in failed:
                 self.refresh_single_package(pkg)
+            if added_pkgs:
+                for pkg in added_pkgs:
+                    self.refresh_single_package(pkg)
 
     def allocate_workspace_terminal(self, title, working_dir, command, hidden=False):
         """Deduplicates and allocates a custom workspace terminal tab (e.g. for git-project-sync)."""
@@ -1628,6 +1713,9 @@ class SyncWindow(Adw.ApplicationWindow):
             new_pkg_data = data.get("package_data", {})
         except Exception:
             return False
+
+        # Reload workspace packages if new or removed packages are present
+        self.reload_workspace_repositories()
 
         changed_pkgs = []
         for pkg_name, new_val in new_pkg_data.items():
@@ -2204,6 +2292,8 @@ class SyncWindow(Adw.ApplicationWindow):
             self.diff_revealer.set_reveal_child(True)
 
     def populate_sidebar_rows(self):
+        prev_selected = getattr(self, "current_selected_package", None)
+
         # Clear existing rows first
         while True:
             row = self.master_list_box.get_row_at_index(0)
@@ -2225,7 +2315,14 @@ class SyncWindow(Adw.ApplicationWindow):
                     cached.get("worktree")
                 )
 
+        if prev_selected and prev_selected in self.package_rows:
+            self.master_list_box.select_row(self.package_rows[prev_selected])
+            self.current_selected_package = prev_selected
+
     def refresh_all(self):
+        # Re-discover workspace repositories on disk to catch added or removed packages
+        self.reload_workspace_repositories()
+
         # Ensure rows are fully populated
         if not getattr(self, "package_rows", None):
             self.populate_sidebar_rows()

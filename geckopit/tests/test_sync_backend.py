@@ -723,6 +723,42 @@ class TestSyncBackend(unittest.TestCase):
             self.assertIn('000package-groups', discovered)
             self.assertIn('jeos-appliance', discovered)
 
+    def test_is_package_dir_osc_project_versus_package(self):
+        """Verifies an OSC project checkout directory with _packages is not treated as a package,
+        ensuring level-2 traversal discovers the child packages within it."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1. OSC Project directory (contains .osc/_packages and no spec)
+            prj_dir = os.path.join(tmpdir, "X11:Wayland")
+            prj_osc = os.path.join(prj_dir, ".osc")
+            os.makedirs(prj_osc)
+            with open(os.path.join(prj_osc, "_project"), "w") as f:
+                f.write("X11:Wayland\n")
+            with open(os.path.join(prj_osc, "_packages"), "w") as f:
+                f.write("wayland-protocols\n")
+
+            # Project dir itself must NOT be recognized as a single package
+            self.assertFalse(sb.is_package_dir(prj_dir))
+
+            # 2. Child package directory inside the project (contains .osc/_package and .spec)
+            pkg_dir = os.path.join(prj_dir, "wayland-protocols")
+            pkg_osc = os.path.join(pkg_dir, ".osc")
+            os.makedirs(pkg_osc)
+            with open(os.path.join(pkg_osc, "_project"), "w") as f:
+                f.write("X11:Wayland\n")
+            with open(os.path.join(pkg_osc, "_package"), "w") as f:
+                f.write("wayland-protocols\n")
+            with open(os.path.join(pkg_dir, "wayland-protocols.spec"), "w") as f:
+                f.write("Name: wayland-protocols\nVersion: 1.50\n")
+
+            # Child dir MUST be recognized as an individual package
+            self.assertTrue(sb.is_package_dir(pkg_dir))
+
+            # 3. Workspace discovery discovers 'X11:Wayland/wayland-protocols' and not 'X11:Wayland'
+            discovered = sb.discover_workspace_packages(tmpdir)
+            self.assertIn("X11:Wayland/wayland-protocols", discovered)
+            self.assertNotIn("X11:Wayland", discovered)
+
     def test_has_git_ref_prefix_candidates(self):
         """Verifies has_git_ref resolves refs both with and without explicit refs/ prefixes."""
         with tempfile.TemporaryDirectory() as tmpdir:

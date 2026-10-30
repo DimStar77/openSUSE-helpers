@@ -2651,5 +2651,87 @@ class TestSyncWindow(unittest.TestCase):
             mock_win.update_detail_version_ui.assert_called_with("sofia-sip")
             mock_win.refresh_active_diff.assert_called_once()
 
+    def test_reload_workspace_repositories_dynamic_discovery(self):
+        """Verifies reload_workspace_repositories detects added and removed packages on disk without app restart."""
+        with tempfile.TemporaryDirectory() as td:
+            pkg1_dir = os.path.join(td, "pkg1")
+            os.makedirs(pkg1_dir)
+            with open(os.path.join(pkg1_dir, "pkg1.spec"), "w") as f:
+                f.write("Name: pkg1\n")
+
+            mock_win = mock.Mock()
+            mock_win.config.get_active_profile.return_value = {
+                "stable_path": td,
+                "unstable_path": None
+            }
+            mock_win.repos = ["pkg1"]
+            mock_win.package_data = {"pkg1": {"sync": {}, "version": {}, "pr": {}, "worktree": {}}}
+            mock_win.known_not_in_pool = set()
+            mock_win.package_rows = {"pkg1": mock.Mock()}
+            mock_win.master_list_box = mock.Mock()
+
+            # 1. No changes on disk -> returns empty lists
+            added, removed = SyncWindow.reload_workspace_repositories(mock_win)
+            self.assertEqual(added, [])
+            self.assertEqual(removed, [])
+            self.assertEqual(mock_win.repos, ["pkg1"])
+
+            # 2. Add pkg2 on disk
+            pkg2_dir = os.path.join(td, "pkg2")
+            os.makedirs(pkg2_dir)
+            with open(os.path.join(pkg2_dir, "pkg2.spec"), "w") as f:
+                f.write("Name: pkg2\n")
+
+            added, removed = SyncWindow.reload_workspace_repositories(mock_win)
+            self.assertEqual(added, ["pkg2"])
+            self.assertEqual(removed, [])
+            self.assertEqual(mock_win.repos, ["pkg1", "pkg2"])
+            self.assertIn("pkg2", mock_win.package_data)
+            mock_win.populate_sidebar_rows.assert_called()
+
+            # 3. Remove pkg1 from disk
+            os.remove(os.path.join(pkg1_dir, "pkg1.spec"))
+            os.rmdir(pkg1_dir)
+
+            added, removed = SyncWindow.reload_workspace_repositories(mock_win)
+            self.assertEqual(added, [])
+            self.assertEqual(removed, ["pkg1"])
+            self.assertEqual(mock_win.repos, ["pkg2"])
+            self.assertNotIn("pkg1", mock_win.package_data)
+
+    def test_refresh_all_calls_reload_workspace_repositories(self):
+        """Verifies refresh_all dynamically rescans the workspace before triggering worker pools."""
+        mock_win = mock.Mock()
+        mock_win.reload_workspace_repositories = mock.Mock()
+        mock_win.package_rows = {"pkg": mock.Mock()}
+        mock_win.known_not_in_pool = set()
+        mock_win.scan_generation = 0
+
+        with mock.patch("threading.Thread") as mock_thread:
+            SyncWindow.refresh_all(mock_win)
+            mock_win.reload_workspace_repositories.assert_called_once()
+            mock_thread.assert_called_once()
+
+    def test_workspace_sync_completed_discovers_and_refreshes_new_packages(self):
+        """Verifies on_workspace_sync_completed calls reload_workspace_repositories and refreshes new packages."""
+        mock_win = mock.Mock()
+        mock_win.terminal_drawer.get_visible.return_value = False
+        mock_win.reload_workspace_repositories.return_value = (["X11:Wayland/wayland-protocols"], [])
+
+        SyncWindow.on_workspace_sync_completed(
+            mock_win,
+            ok=True,
+            updated=[],
+            failed=[],
+            logs=[],
+            targets=["/dummy"],
+            tab_state=None
+        )
+
+        mock_win.reload_workspace_repositories.assert_called_once()
+        mock_win.refresh_single_package.assert_called_with("X11:Wayland/wayland-protocols")
+        # Verify toast was created
+        mock_win.toast_overlay.add_toast.assert_called_once()
+
 if __name__ == '__main__':
     unittest.main()

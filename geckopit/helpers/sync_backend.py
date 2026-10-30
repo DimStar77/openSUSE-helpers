@@ -1856,11 +1856,16 @@ def is_package_dir(path="."):
     """
     try:
         entries = os.listdir(path)
+        osc_dir = os.path.join(path, ".osc")
+        if os.path.isfile(os.path.join(osc_dir, "_packages")):
+            # An OSC project directory contains _packages and is a container, not a single package
+            return False
+
         has_spec = any(f.endswith(".spec") for f in entries)
         has_service = "_service" in entries
         has_changes = any(f.endswith(".changes") for f in entries)
         has_obsinfo = any(f.endswith(".obsinfo") for f in entries)
-        has_osc = ".osc" in entries and os.path.isdir(os.path.join(path, ".osc"))
+        has_osc = os.path.isdir(osc_dir)
         has_spec_in = any(f.endswith(".spec.in") for f in entries)
         has_kiwi = any(f.endswith(".kiwi") or f.endswith(".kiwi.ini") for f in entries)
         has_product = any(f.endswith(".product") or f.endswith(".product.in") or f.endswith(".productcompose.in") or f.endswith(".productcompose") for f in entries)
