@@ -179,6 +179,8 @@ def detect_git_branch(path):
                 content = f.read().strip()
             if content.startswith('ref:'):
                 ref_part = content.split('ref:', 1)[1].strip()
+                if ref_part.startswith('refs/heads/'):
+                    return ref_part.split('refs/heads/', 1)[1].strip()
                 return ref_part.split('/')[-1]
             elif len(content) == 40 and all(c in "0123456789abcdefABCDEF" for c in content):
                 # Detached HEAD state: return short 7-character commit SHA-1 hash!

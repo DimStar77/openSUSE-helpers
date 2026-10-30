@@ -972,10 +972,14 @@ def prune_superseded_ignored_versions(repo_name, factory_ver, next_ver=None, uns
     For single-stream workspaces, requires factory_ver > ignored.
     Returns (cleaned_ignored_dict, pruned_versions_list).
     """
-    if not ignored_versions or repo_name not in ignored_versions:
+    if not ignored_versions:
+        return ignored_versions, []
+    short_name = repo_name.split("/")[-1]
+    key_to_use = repo_name if repo_name in ignored_versions else (short_name if short_name in ignored_versions else None)
+    if not key_to_use:
         return ignored_versions, []
 
-    cur_entry = ignored_versions[repo_name]
+    cur_entry = ignored_versions[key_to_use]
     items = [v.strip() for v in str(cur_entry).split(",") if v.strip()]
     retained = []
     pruned = []
@@ -998,9 +1002,9 @@ def prune_superseded_ignored_versions(repo_name, factory_ver, next_ver=None, uns
 
     new_dict = dict(ignored_versions)
     if retained:
-        new_dict[repo_name] = ", ".join(retained)
+        new_dict[key_to_use] = ", ".join(retained)
     else:
-        del new_dict[repo_name]
+        del new_dict[key_to_use]
 
     return new_dict, pruned
 
@@ -1154,7 +1158,8 @@ def check_repo_version(repo_name, branch=None, stable_branch="factory", unstable
     if ignored_versions is None:
         ignored_versions = {}
 
-    ignored_ver = ignored_versions.get(repo_name) if isinstance(ignored_versions, dict) else None
+    short_name = repo_name.split("/")[-1]
+    ignored_ver = (ignored_versions.get(repo_name) or ignored_versions.get(short_name)) if isinstance(ignored_versions, dict) else None
 
     # 1. Fetch latest state from origin (src.opensuse.org/<devel_project>/<repo>)
     if not skip_fetch:
@@ -2198,7 +2203,23 @@ def update_profile_cache_for_package(pkg_dir, package_data=None, cache_dir=None,
             except Exception:
                 pass
 
-        existing_pkg = cache_content.setdefault("package_data", {}).setdefault(pkg_name, {})
+        stable_root = ws_prof.get("stable_path")
+        unstable_root = ws_prof.get("unstable_path")
+        rel_repo = None
+        target_abs = os.path.abspath(pkg_dir)
+        if stable_root and target_abs.startswith(os.path.abspath(stable_root)):
+            rel = os.path.relpath(target_abs, os.path.abspath(stable_root))
+            if rel and not rel.startswith(".."):
+                rel_repo = rel
+        elif unstable_root and target_abs.startswith(os.path.abspath(unstable_root)):
+            rel = os.path.relpath(target_abs, os.path.abspath(unstable_root))
+            if rel and not rel.startswith(".."):
+                rel_repo = rel
+
+        cache_pkg_key = rel_repo or pkg_name
+        existing_pkg = cache_content.setdefault("package_data", {}).setdefault(cache_pkg_key, {})
+        if cache_pkg_key != pkg_name and pkg_name in cache_content.get("package_data", {}):
+            cache_content["package_data"].pop(pkg_name, None)
         if "sync" in package_data:
             existing_pkg["sync"] = package_data["sync"]
         if "version" in package_data:

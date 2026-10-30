@@ -1776,7 +1776,14 @@ class TestSyncWindow(unittest.TestCase):
             self.assertEqual(SyncWindow.get_git_head_file(tmpdir), head_path)
             self.assertEqual(SyncWindow.read_git_branch_from_head_file(head_path), "leap-16.1")
 
-            # 2. Detached HEAD commit
+            # 2. Multi-segment branch name (with slashes)
+            from gui.config import detect_git_branch
+            with open(head_path, "w") as f:
+                f.write("ref: refs/heads/feature/wayland-protocols\n")
+            self.assertEqual(SyncWindow.read_git_branch_from_head_file(head_path), "feature/wayland-protocols")
+            self.assertEqual(detect_git_branch(tmpdir), "feature/wayland-protocols")
+
+            # 3. Detached HEAD commit
             with open(head_path, "w") as f:
                 f.write("e8e9fd6c30c5de8993a14667c2763692f3741619\n")
             self.assertEqual(SyncWindow.read_git_branch_from_head_file(head_path), "e8e9fd6c")

@@ -561,6 +561,22 @@ class TestSyncBackend(unittest.TestCase):
                 self.assertTrue(ver["needs_update"])
                 self.assertFalse(ver["is_ignored_stable"])
 
+                # Case: Categorized repo_name matches short package name in ignored_versions
+                devel_pkg_dir = os.path.join(tmpdir, "devel", "lasem")
+                os.makedirs(devel_pkg_dir, exist_ok=True)
+                with open(os.path.join(devel_pkg_dir, "lasem.spec"), "w") as f:
+                    f.write("Name: lasem\nVersion: 0.4.4\n")
+
+                _, ver_cat = sb.check_repo_version(
+                    "devel/lasem",
+                    stable_branch="factory",
+                    unstable_branch="next",
+                    workspace_path=tmpdir,
+                    ignored_versions={"lasem": "0.6.0"},
+                    skip_fetch=True
+                )
+                self.assertEqual(ver_cat.get("upstream_stable"), "0.4.5")
+
     def test_is_version_ignored_multi_version_support(self):
         import sync_backend as sb
         self.assertTrue(sb.is_version_ignored("0.6.0", "0.6.0", "lasem"))
@@ -893,6 +909,18 @@ class TestSyncBackend(unittest.TestCase):
             # 2. Update outside workspace
             ok_out = sb.update_profile_cache_for_package(pkg_out, package_data=fake_data, cache_dir=cache_dir, config_file=cfg_file)
             self.assertFalse(ok_out)
+
+            # 3. Update categorized package inside workspace (depth <= 2)
+            cat_dir = os.path.join(td, "GNOME", "X11:Wayland", "wayland-protocols")
+            os.makedirs(cat_dir)
+            with open(os.path.join(cat_dir, "wayland-protocols.spec"), "w") as f:
+                f.write("Name: wayland-protocols\n")
+            ok_cat = sb.update_profile_cache_for_package(cat_dir, package_data=fake_data, cache_dir=cache_dir, config_file=cfg_file)
+            self.assertTrue(ok_cat)
+            with open(cache_file) as f:
+                c2 = json.load(f)
+            self.assertIn("X11:Wayland/wayland-protocols", c2["package_data"])
+            self.assertNotIn("wayland-protocols", c2["package_data"])
 
     def test_profile_cache_lock_mutual_exclusion(self):
         """Verifies profile_cache_lock provides mutual exclusion across concurrent workers."""

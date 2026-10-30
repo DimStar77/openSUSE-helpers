@@ -32,7 +32,10 @@ def resolve_auto_upgrade_revision(pkg_dir, helper):
             if cache_path.exists():
                 with open(cache_path, "r", encoding="utf-8") as f:
                     cache_data = json.load(f)
-                    pkg_entry = cache_data.get("package_data", {}).get(pkg_name, {})
+                    pkg_entry = (
+                        cache_data.get("package_data", {}).get(pkg_name)
+                        or next((v for k, v in cache_data.get("package_data", {}).items() if k == pkg_name or k.endswith(f"/{pkg_name}")), {})
+                    )
                     ver_info = pkg_entry.get("version")
     except Exception:
         pass
