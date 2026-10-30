@@ -92,7 +92,13 @@ def render_single_package_dashboard(data):
         elif pool_sub and pool_sub.get("status") == "pending":
             req = pool_sub["request"]
             tgt = req.get("target_project", "Factory")
-            pool_str = f"{sb.YELLOW}⏳ Pending SR #{req['id']} ({req['state']} ➔ {tgt}){sb.RESET}"
+            creator = req.get("creator") or "contributor"
+            src = req.get("source_project", "")
+            obs_user = pool_submit.get_obs_user()
+            if creator != obs_user and src != osc_prj:
+                pool_str = f"{sb.YELLOW}📥 Pending Contributor SR #{req['id']} ({req['state']} from {creator} ➔ {tgt}){sb.RESET}"
+            else:
+                pool_str = f"{sb.YELLOW}⏳ Pending SR #{req['id']} ({req['state']} ➔ {tgt}){sb.RESET}"
         elif pool_sub and pool_sub.get("status") == "accepted_pending_sync":
             req = pool_sub["request"]
             tgt = req.get("target_project", "Factory")
@@ -202,7 +208,13 @@ def render_single_package_dashboard(data):
                 elif pool_sub and pool_sub.get("status") == "pending":
                     req = pool_sub["request"]
                     tgt = req.get("target_project", "Factory")
-                    pool_str = f"{sb.YELLOW}⏳ Pending SR #{req['id']} ({req['state']} ➔ {tgt}){sb.RESET}"
+                    creator = req.get("creator") or "contributor"
+                    src = req.get("source_project", "")
+                    obs_user = pool_submit.get_obs_user()
+                    if creator != obs_user and src != osc_prj:
+                        pool_str = f"{sb.YELLOW}📥 Pending Contributor SR #{req['id']} ({req['state']} from {creator} ➔ {tgt}){sb.RESET}"
+                    else:
+                        pool_str = f"{sb.YELLOW}⏳ Pending SR #{req['id']} ({req['state']} ➔ {tgt}){sb.RESET}"
                 elif pool_sub and pool_sub.get("status") == "accepted_pending_sync":
                     req = pool_sub["request"]
                     tgt = req.get("target_project", "Factory")
@@ -305,7 +317,13 @@ def render_single_package_dashboard(data):
                     status = f"{sb.DIM}⏸️  Ignored: {f_ver} ➔ {u_stable}{sb.RESET}"
                 else:
                     matching_pr = next((p for p in pr.get('prs', []) if p.get('base') == head), None)
-                    pr_annot = f" {sb.CYAN}[PR #{matching_pr['number']} pending]{sb.RESET}" if matching_pr else ""
+                    if matching_pr:
+                        pr_annot = f" {sb.CYAN}[PR #{matching_pr['number']} pending]{sb.RESET}"
+                    elif is_osc and pool_sub and pool_sub.get("status") in ("pending", "accepted_pending_sync"):
+                        sr_id = pool_sub.get("request_id") or (pool_sub.get("request") or {}).get("id")
+                        pr_annot = f" {sb.CYAN}[SR #{sr_id} pending]{sb.RESET}" if sr_id else ""
+                    else:
+                        pr_annot = ""
                     status = f"{sb.YELLOW}🔺 Update available: {f_ver} ➔ {u_stable}{sb.RESET}{pr_annot}"
             else:
                 status = f"{sb.GREEN}✅ Up-to-date ({f_ver}){sb.RESET}"
@@ -336,7 +354,25 @@ def render_single_package_dashboard(data):
     # Section 4: Recommended Actions
     actions = []
     if is_osc:
-        if ver.get('needs_update'):
+        sr = sync.get("pool_sr")
+        if not sr:
+            sr = pool_submit.get_package_pool_submission_status(
+                repo,
+                target_project=None,
+                source_project=sync.get('osc_project'),
+                pkg_dir=data.get('pkg_dir')
+            )
+        req = (sr.get("request") or {}) if sr else {}
+        creator = req.get("creator")
+        obs_user = pool_submit.get_obs_user()
+        src_prj = req.get("source_project", "")
+        osc_prj = sync.get('osc_project') or 'OBS'
+        is_contributor_sr = bool(sr and sr.get("status") == "pending" and creator and creator != obs_user and src_prj != osc_prj)
+
+        if is_contributor_sr:
+            req_id = req.get("id") or sr.get("request_id")
+            actions.append(f"📥 Review Contributor SR #{req_id} from {creator}: {sb.BOLD}osc rq show {req_id}{sb.RESET}")
+        elif ver.get('needs_update'):
             target_v = u_stable
             p_dir = data.get('pkg_dir', '.')
             h_cand = get_upgrade_helper(p_dir)
@@ -346,16 +382,8 @@ def render_single_package_dashboard(data):
                 if guessed and not err:
                     target_v = guessed
             actions.append(f"⚙️  Run package upgrade: {sb.BOLD}geckopit-cli --upgrade {target_v}{sb.RESET}")
-        sr = sync.get("pool_sr")
-        if not sr:
-            sr = pool_submit.get_package_pool_submission_status(
-                repo,
-                target_project=None,
-                source_project=sync.get('osc_project'),
-                pkg_dir=data.get('pkg_dir')
-            )
+
         if sr and sr.get("status") == "pending_outdated":
-            req = sr.get("request", {})
             tgt = req.get("target_project", "OBS")
             actions.append(f"📤 Supersede outdated SR #{req.get('id')} with latest sources: {sb.BOLD}osc sr{sb.RESET}")
         elif sr and sr.get("status") in ("pending", "accepted_pending_sync"):
@@ -486,7 +514,13 @@ def render_single_package_dashboard(data):
             req_id = pool_sub.get("request_id") or (pool_sub.get("request") or {}).get("id")
             tgt = pool_sub.get("target_project") or (pool_sub.get("request") or {}).get("target_project") or "openSUSE:Factory"
             st = pool_sub.get("state") or (pool_sub.get("request") or {}).get("state", "review")
-            print(f"  {sb.GREEN}✅ Package is in sync. No action needed (SR #{req_id} in {st} in {tgt}).{sb.RESET}")
+            req = pool_sub.get("request") or {}
+            creator = req.get("creator")
+            obs_user = pool_submit.get_obs_user()
+            if creator and creator != obs_user:
+                print(f"  {sb.YELLOW}📥 Incoming Contributor SR #{req_id} ({st} from {creator} ➔ {tgt}) awaiting review.{sb.RESET}")
+            else:
+                print(f"  {sb.GREEN}✅ Package is in sync. No action needed (SR #{req_id} in {st} in {tgt}).{sb.RESET}")
         elif matching_pr:
             tgt_repo = matching_pr.get("target_repo") or f"pool/{repo}"
             print(f"  {sb.GREEN}✅ Package is in sync. No action needed (PR #{matching_pr['number']} in-flight to {tgt_repo}).{sb.RESET}")

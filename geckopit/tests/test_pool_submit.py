@@ -623,12 +623,57 @@ r367 | unknown | 2026-10-22 14:14:00 | 6341df4d71d5bcfef3f4adb4394a2231 | 3.0.24
                 st = pool_submit.get_package_pool_submission_status(
                     "ibus",
                     target_project=None,
-                    pkg_dir=tmpdir
+                    pkg_dir=tmpdir,
+                    force_refresh=True
                 )
                 self.assertEqual(st["status"], "pending")
                 self.assertEqual(st["request_id"], "1393059")
                 self.assertEqual(st["target_project"], "M17N")
                 self.assertEqual(st["source_project"], "home:dimstar:Factory")
+
+    def test_get_package_pool_submission_status_incoming_devel_project(self):
+        """Verifies discovering an incoming contributor submit request targeting a devel project (e.g. X11:Wayland)."""
+        from unittest.mock import patch, MagicMock
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.makedirs(os.path.join(tmpdir, ".osc"))
+            with open(os.path.join(tmpdir, ".osc", "_project"), "w") as f:
+                f.write("X11:Wayland\n")
+
+            mock_xml = """<collection matches="1">
+  <request id="1393806" creator="iznogood">
+    <action type="submit">
+      <source project="home:iznogood:branches:X11:Wayland" package="wayland-protocols" rev="3"/>
+      <target project="X11:Wayland" package="wayland-protocols"/>
+    </action>
+    <state name="new" who="gnome-review-bot" when="2026-10-30T06:35:29"/>
+  </request>
+</collection>"""
+
+            def fake_run(cmd, *args, **kwargs):
+                m = MagicMock()
+                m.returncode = 0
+                if "search/request" in cmd[2]:
+                    self.assertIn("action/target/@project='X11:Wayland'", cmd[2])
+                    m.stdout = mock_xml
+                elif "api" in cmd and "/source/home:iznogood:branches:X11:Wayland/wayland-protocols" in cmd[2]:
+                    m.stdout = '<directory srcmd5="3"/>'
+                else:
+                    m.stdout = ""
+                return m
+
+            with patch("subprocess.run", side_effect=fake_run):
+                st = pool_submit.get_package_pool_submission_status(
+                    "X11:Wayland/wayland-protocols",
+                    target_project="openSUSE:Factory",
+                    pkg_dir=tmpdir,
+                    force_refresh=True
+                )
+                self.assertEqual(st["status"], "pending")
+                self.assertEqual(st["request_id"], "1393806")
+                self.assertEqual(st["target_project"], "X11:Wayland")
+                self.assertEqual(st["source_project"], "home:iznogood:branches:X11:Wayland")
 
     def test_revision_matching_short_rev_and_linkinfo_md5(self):
         """Verifies that short integer revs (e.g. '7') and linkinfo expanded MD5s are not marked outdated."""

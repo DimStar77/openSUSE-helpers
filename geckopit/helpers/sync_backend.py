@@ -2316,9 +2316,11 @@ def check_single_package_full(pkg_dir=".", stable_branch=None, unstable_branch=N
     _, sync = check_repo_sync(repo_name, st_branch, unst_branch, parent_dir)
     try:
         import pool_submit
+        s_prj = pool_submit.resolve_source_obs_project(pkg_dir, default="") if pkg_dir else None
         sync["pool_sr"] = pool_submit.get_package_pool_submission_status(
             repo_name,
             target_project="openSUSE:Factory",
+            source_project=s_prj,
             pkg_dir=pkg_dir,
             stable_branch=st_branch
         )

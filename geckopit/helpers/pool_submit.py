@@ -519,9 +519,16 @@ def get_package_pending_obs_requests(
     if target_project and not source_project:
         conditions.append(f"action/target/@project='{target_project}'")
     elif source_project and not target_project:
-        conditions.append(f"action/source/@project='{source_project}'")
+        conditions.append(f"(action/target/@project='{source_project}' or action/source/@project='{source_project}')")
     elif source_project and target_project:
-        conditions.append(f"(action/target/@project='{target_project}' or action/source/@project='{source_project}')")
+        if source_project == target_project:
+            conditions.append(f"(action/target/@project='{target_project}' or action/source/@project='{source_project}')")
+        else:
+            conditions.append(
+                f"(action/target/@project='{target_project}' or "
+                f"action/source/@project='{source_project}' or "
+                f"action/target/@project='{source_project}')"
+            )
 
     query = " and ".join(conditions)
     cmd = ["osc", "api", f"/search/request?match={query}"]

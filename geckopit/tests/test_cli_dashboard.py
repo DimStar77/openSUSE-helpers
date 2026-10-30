@@ -323,6 +323,56 @@ class TestSinglePackageDashboardFormatting(unittest.TestCase):
             self.assertIn("M17N", out)
             self.assertIn("No action needed (SR #1393059 in new in M17N)", out)
 
+    def test_dashboard_osc_package_with_incoming_contributor_sr(self):
+        """Tests rendering dashboard for an OSC package with an incoming contributor SR."""
+        import io
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pkg_dir = os.path.join(tmpdir, "wayland-protocols")
+            os.makedirs(os.path.join(pkg_dir, ".osc"))
+
+            sr_data = {
+                "status": "pending",
+                "request_id": "1393806",
+                "state": "new",
+                "source_project": "home:iznogood:branches:X11:Wayland",
+                "target_project": "X11:Wayland",
+                "request": {
+                    "id": "1393806",
+                    "creator": "iznogood",
+                    "state": "new",
+                    "source_project": "home:iznogood:branches:X11:Wayland",
+                    "target_project": "X11:Wayland"
+                }
+            }
+            data = {
+                "repo_name": "wayland-protocols",
+                "pkg_dir": pkg_dir,
+                "active_branch": "osc",
+                "stable_branch": "factory",
+                "unstable_branch": None,
+                "worktree": {"ahead": 0, "behind": 0, "dirty": False, "untracked": False, "is_osc": True, "head": "osc"},
+                "sync": {"pool_ahead": 0, "pool_behind": 0, "pool_status": "OSC Managed", "osc_project": "X11:Wayland", "is_osc": True, "needs_action": False, "pool_sr": sr_data},
+                "version": {"status": "success", "is_metadata": False, "factory_ver": "1.49", "upstream_stable": "1.50", "needs_update": True},
+                "pr": {"has_pr": False, "has_forward_pr": False, "count": 0, "prs": []}
+            }
+
+            buf = io.StringIO()
+            with patch("helpers.pool_submit.get_obs_user", return_value="dimstar"):
+                with patch("sys.stdout", buf):
+                    self.cli.render_single_package_dashboard(data)
+            out = buf.getvalue()
+
+            self.assertIn("Pending Contributor SR #1393806", out)
+            self.assertIn("iznogood", out)
+            self.assertIn("X11:Wayland", out)
+            self.assertIn("[SR #1393806 pending]", out)
+            self.assertIn("Review Contributor SR #1393806 from iznogood", out)
+            self.assertIn("osc rq show 1393806", out)
+            self.assertNotIn("geckopit-cli --upgrade", out)
+
     def test_dashboard_stream_branch_with_pending_pr(self):
         """Verifies that a stream branch with pending PR displays [PR #N pending] and avoids redundant PR actions."""
         import io

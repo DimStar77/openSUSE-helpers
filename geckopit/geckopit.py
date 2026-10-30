@@ -5107,7 +5107,7 @@ class SyncWindow(Adw.ApplicationWindow):
                 (obs_user and creator == obs_user) or
                 (obs_user and src_prj == f"home:{obs_user}:Factory") or
                 t_prj == "openSUSE:Factory" or
-                getattr(self, "is_scratch", False)
+                (getattr(self, "is_scratch", None) is True)
             )
             is_incoming = not is_outgoing
 

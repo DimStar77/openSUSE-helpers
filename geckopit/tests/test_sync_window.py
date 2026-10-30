@@ -2026,6 +2026,33 @@ class TestSyncWindow(unittest.TestCase):
                 hdr_3 = mock_win.pr_card_title_lbl.set_markup.call_args[0][0]
                 self.assertIn("📤 ACTIVE REQUESTS (1 Outgoing in-flight)", hdr_3)
 
+        # 4. Incoming Contributor SR to devel project (e.g. X11:Wayland) from 3rd party
+        mock_win.package_data = {
+            "wayland-protocols": {
+                "sync": {
+                    "pool_sr": {
+                        "status": "pending",
+                        "request_id": "1393806",
+                        "request": {
+                            "id": "1393806",
+                            "creator": "iznogood",
+                            "source_project": "home:iznogood:branches:X11:Wayland",
+                            "target_project": "X11:Wayland",
+                            "state": "new",
+                            "description": "Update to version 1.50"
+                        }
+                    }
+                },
+                "pr": {"has_pr": False, "prs": []}
+            }
+        }
+        mock_win.current_selected_package = "wayland-protocols"
+        with mock.patch("helpers.fork_helper.get_current_obs_user", return_value="dimstar"):
+            with mock.patch("helpers.pool_submit.resolve_source_obs_project", return_value="X11:Wayland"):
+                SyncWindow.update_detail_pr_ui(mock_win, "wayland-protocols")
+                hdr_4 = mock_win.pr_card_title_lbl.set_markup.call_args[0][0]
+                self.assertIn("📥 ACTIVE REQUESTS: ⚠️ 1 Contributor SR", hdr_4)
+
     def test_workspace_config_per_profile_filter_persistence(self):
         from geckopit import WorkspaceConfig
         cfg = WorkspaceConfig()
