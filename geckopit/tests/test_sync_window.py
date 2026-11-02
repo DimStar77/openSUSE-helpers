@@ -2366,6 +2366,64 @@ class TestSyncWindow(unittest.TestCase):
             self.assertEqual(data["package_data"]["vlc"]["pr"]["has_pr"], True)
             self.assertFalse(cache_file.with_suffix(".tmp").exists())
 
+    def test_save_profile_cache_async_snapshots_repos_list(self):
+        """Verifies save_profile_cache_async snapshots self.repos at dispatch time so workspace switches do not prune packages."""
+        from geckopit import SyncWindow
+        import json
+        import tempfile
+        import time
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cache_file = Path(tmp_dir) / "cache_snap.json"
+            mock_win = mock.Mock()
+            mock_win.config.active_workspace = "Workspace1"
+            mock_win.get_cache_path.return_value = cache_file
+            mock_win.repos = ["pkgA", "pkgB"]
+            mock_win.package_data = {
+                "pkgA": {"sync": {"status": "success"}},
+                "pkgB": {"sync": {"status": "success"}}
+            }
+
+            SyncWindow.save_profile_cache_async(mock_win)
+            # Immediately simulate switching workspace before the background thread writes:
+            mock_win.repos = ["pkgC"]
+
+            for _ in range(50):
+                if cache_file.exists():
+                    break
+                time.sleep(0.02)
+
+            self.assertTrue(cache_file.exists())
+            with open(cache_file) as f:
+                data = json.load(f)
+            # Both pkgA and pkgB must be preserved in Workspace1's cache
+            self.assertIn("pkgA", data["package_data"])
+            self.assertIn("pkgB", data["package_data"])
+            self.assertNotIn("pkgC", data["package_data"])
+
+    def test_reload_workspace_cancels_pending_timers(self):
+        """Verifies reload_workspace removes pending GLib timers from the previous workspace."""
+        mock_win = mock.Mock()
+        mock_win.scan_generation = 1
+        mock_win.save_cache_timeout_id = 101
+        mock_win.filter_timeout_id = 102
+        mock_win.diff_debounce_id = 103
+        mock_win._cache_reload_timeout_id = 104
+        mock_win._config_reload_timeout_id = 105
+        mock_win.config.get_active_profile.return_value = {"stable_path": ".", "stable_branch": "factory"}
+
+        with mock.patch("geckopit.GLib.source_remove") as mock_remove:
+            SyncWindow.reload_workspace(mock_win)
+            mock_remove.assert_any_call(101)
+            mock_remove.assert_any_call(102)
+            mock_remove.assert_any_call(103)
+            mock_remove.assert_any_call(104)
+            mock_remove.assert_any_call(105)
+            self.assertIsNone(mock_win.save_cache_timeout_id)
+            self.assertIsNone(mock_win.filter_timeout_id)
+            self.assertIsNone(mock_win.diff_debounce_id)
+
     def test_toggle_terminal_drawer_f12_shortcut(self):
         from geckopit import SyncWindow
         from gi.repository import Gdk

@@ -948,6 +948,39 @@ class TestSyncBackend(unittest.TestCase):
 
             self.assertEqual(events, ["worker1_acquired", "worker1_released", "worker2_acquired"])
 
+    def test_profile_cache_lock_timeout_does_not_block_indefinitely(self):
+        """Verifies profile_cache_lock exits gracefully after timeout without hanging indefinitely on a held lock."""
+        with tempfile.TemporaryDirectory() as td:
+            cache_file = os.path.join(td, "cache_lock_test.json")
+            # Acquire lock in thread 1 and hold it
+            fd = os.open(str(cache_file) + ".lock", os.O_CREAT | os.O_RDWR, 0o644)
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            try:
+                t0 = time.time()
+                # Thread 2 attempts to acquire with 0.05s timeout
+                with sb.profile_cache_lock(cache_file, timeout=0.05):
+                    pass
+                elapsed = time.time() - t0
+                self.assertTrue(0.04 <= elapsed < 0.5)
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+
+    def test_check_repo_sync_uses_timeout_on_fetch(self):
+        """Verifies check_repo_sync passes timeout=25 to run_tracked to prevent hung SSH sockets from blocking indefinitely."""
+        with tempfile.TemporaryDirectory() as td:
+            repo_dir = os.path.join(td, "pkg")
+            os.makedirs(os.path.join(repo_dir, ".git"))
+            with mock.patch("sync_backend.run_tracked") as mock_run,                  mock.patch("sync_backend.has_git_ref", return_value=True):
+                mock_run.return_value = mock.Mock(returncode=0, stdout="")
+                sb.check_repo_sync("pkg", workspace_path=td)
+                fetch_calls = [c for c in mock_run.call_args_list if "fetch" in c[0][0]]
+                self.assertTrue(len(fetch_calls) >= 1)
+                for c in fetch_calls:
+                    self.assertEqual(c[1].get("timeout"), 25)
+
     def test_domain_services_facades(self):
         """Verifies domain service classes provide clean namespaced access to core backend logic."""
         # 1. ReleaseMonitorService

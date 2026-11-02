@@ -1004,6 +1004,7 @@ class SyncWindow(Adw.ApplicationWindow):
             active_ws = getattr(self.config, "active_workspace", "Default") if hasattr(self, "config") else "Default"
             # Deep copy to ensure background JSON serialization is completely thread-safe against concurrent worker mutations
             data_copy = copy.deepcopy(self.package_data)
+            repos_copy = list(self.repos) if isinstance(getattr(self, "repos", None), (list, tuple, set)) else None
             cache_path = self.get_cache_path()
 
             def _write():
@@ -1022,10 +1023,9 @@ class SyncWindow(Adw.ApplicationWindow):
                         merged_packages = dict(existing_packages)
                         merged_packages.update(data_copy)
 
-                        # Prune packages that no longer exist in the workspace
-                        repos_list = getattr(self, "repos", None)
-                        if isinstance(repos_list, (list, tuple, set)) and repos_list:
-                            merged_packages = {k: v for k, v in merged_packages.items() if k in repos_list}
+                        # Prune packages that no longer exist in the workspace using snapshotted repository list
+                        if repos_copy is not None and repos_copy:
+                            merged_packages = {k: v for k, v in merged_packages.items() if k in repos_copy}
 
                         payload = json.dumps({
                             "profile": active_ws,
@@ -1185,6 +1185,17 @@ class SyncWindow(Adw.ApplicationWindow):
 
     def reload_workspace(self):
         self.scan_generation = getattr(self, "scan_generation", 0) + 1
+
+        # Cancel any pending GLib timeouts from the previous workspace
+        for timer_attr in ("_cache_reload_timeout_id", "_config_reload_timeout_id", "save_cache_timeout_id", "filter_timeout_id", "diff_debounce_id"):
+            tid = getattr(self, timer_attr, None)
+            if tid:
+                try:
+                    GLib.source_remove(tid)
+                except Exception:
+                    pass
+                setattr(self, timer_attr, None)
+
         self.setup_cache_file_monitor()
         # Update stable and unstable branch maps
         active_prof = self.config.get_active_profile()

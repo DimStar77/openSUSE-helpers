@@ -560,7 +560,7 @@ def check_repo_sync(repo_name, stable_branch="factory", unstable_branch="next", 
     try:
         run_tracked(
             ['git', '-C', repo_path, 'fetch', '--quiet', 'origin'],
-            check=True, capture_output=True
+            check=True, capture_output=True, timeout=25
         )
     except subprocess.CalledProcessError:
         pass
@@ -615,14 +615,14 @@ def check_repo_sync(repo_name, stable_branch="factory", unstable_branch="next", 
             try:
                 run_tracked(
                     ['git', '-C', repo_path, 'fetch', '--quiet', pool_url, f'+refs/heads/{pool_branch}:refs/pool/{pool_branch}'],
-                    check=True, capture_output=True, text=True
+                    check=True, capture_output=True, text=True, timeout=25
                 )
             except subprocess.CalledProcessError:
                 if gitea_name != repo_name:
                     pool_url_alt = f"https://src.opensuse.org/pool/{gitea_name}.git"
                     run_tracked(
                         ['git', '-C', repo_path, 'fetch', '--quiet', pool_url_alt, f'+refs/heads/{pool_branch}:refs/pool/{pool_branch}'],
-                        check=True, capture_output=True, text=True
+                        check=True, capture_output=True, text=True, timeout=25
                     )
                 else:
                     raise
@@ -2136,12 +2136,6 @@ def profile_cache_lock(cache_path, timeout=5.0):
                 break
             except (BlockingIOError, OSError):
                 time.sleep(0.02)
-        if not acquired:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-                acquired = True
-            except Exception:
-                pass
         yield
     finally:
         if acquired:
