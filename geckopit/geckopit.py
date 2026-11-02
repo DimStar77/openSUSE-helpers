@@ -2379,8 +2379,67 @@ class SyncWindow(Adw.ApplicationWindow):
                 except Exception:
                     pass
 
-            curr = getattr(self, "current_selected_package", None)
+            target_prj = self.default_target_project if isinstance(getattr(self, "default_target_project", None), str) else "openSUSE:Factory"
+            stable_p = self.stable_p if isinstance(getattr(self, "stable_p", None), str) else None
+            stable_b = self.stable_b if isinstance(getattr(self, "stable_b", None), str) else "factory"
+
+            packages_to_update = []
+            if hasattr(self, "package_data") and isinstance(self.package_data, dict):
+                for pkg, pdata in list(self.package_data.items()):
+                    sync_info = pdata.get("sync") if isinstance(pdata, dict) else None
+                    if not isinstance(sync_info, dict):
+                        continue
+                    sr = sync_info.get("pool_sr")
+                    if sr and sr.get("status") in ("pending", "pending_outdated", "accepted_pending_sync"):
+                        short_pkg = pkg.split("/")[-1]
+                        is_pending = bool(self.obs_pending_requests.get(pkg) or self.obs_pending_requests.get(short_pkg))
+                        if not is_pending:
+                            repo_p = os.path.join(stable_p, pkg) if stable_p else None
+                            s_prj = pool_submit.resolve_source_obs_project(repo_p, default="") if repo_p else None
+                            new_st = pool_submit.get_package_pool_submission_status(
+                                pkg,
+                                target_project=target_prj,
+                                source_project=s_prj,
+                                pending_requests=self.obs_pending_requests,
+                                accepted_requests=self.obs_accepted_requests,
+                                pkg_dir=repo_p,
+                                stable_branch=stable_b
+                            )
+                            if new_st.get("status") == "unsubmitted":
+                                sync_info["pool_sr"] = None
+                                packages_to_update.append(pkg)
+                            elif new_st != sr:
+                                sync_info["pool_sr"] = new_st
+                                packages_to_update.append(pkg)
+
+            for pkg in packages_to_update:
+                GLib.idle_add(self.update_row_ui, pkg)
+
+            if packages_to_update and hasattr(self, "queue_save_profile_cache"):
+                self.queue_save_profile_cache()
+
+            curr = self.current_selected_package if isinstance(getattr(self, "current_selected_package", None), str) else None
             if curr:
+                if hasattr(self, "package_data") and isinstance(self.package_data, dict) and curr in self.package_data:
+                    curr_sync = self.package_data[curr].get("sync") or {}
+                    curr_sr = curr_sync.get("pool_sr")
+                    if curr_sr and curr_sr.get("status") in ("pending", "pending_outdated", "accepted_pending_sync"):
+                        short_curr = curr.split("/")[-1]
+                        is_p = bool(self.obs_pending_requests.get(curr) or self.obs_pending_requests.get(short_curr))
+                        if not is_p:
+                            curr_repo_p = os.path.join(stable_p, curr) if stable_p else None
+                            curr_s_prj = pool_submit.resolve_source_obs_project(curr_repo_p, default="") if curr_repo_p else None
+                            new_curr_st = pool_submit.get_package_pool_submission_status(
+                                curr,
+                                target_project=target_prj,
+                                source_project=curr_s_prj,
+                                pending_requests=self.obs_pending_requests,
+                                accepted_requests=self.obs_accepted_requests,
+                                pkg_dir=curr_repo_p,
+                                stable_branch=stable_b
+                            )
+                            curr_sync["pool_sr"] = new_curr_st if new_curr_st.get("status") != "unsubmitted" else None
+                            GLib.idle_add(self.update_row_ui, curr)
                 GLib.idle_add(self.update_detail_sync_ui, curr)
                 GLib.idle_add(self.update_detail_pr_ui, curr)
         except Exception:
@@ -2476,8 +2535,16 @@ class SyncWindow(Adw.ApplicationWindow):
             isinstance(self.obs_pending_requests, dict) and
             bool(self.obs_pending_requests.get(repo) or self.obs_pending_requests.get(short_repo))
         )
-        if data.get("pool_ahead", 0) > 0 or data.get("is_osc", False) or getattr(self, "is_scratch", False) or has_pending_in_cache:
-            data["pool_sr"] = pool_submit.get_package_pool_submission_status(
+        has_accepted_in_cache = bool(
+            hasattr(self, "obs_accepted_requests") and
+            isinstance(self.obs_accepted_requests, dict) and
+            bool(self.obs_accepted_requests.get(repo) or self.obs_accepted_requests.get(short_repo))
+        )
+        prev_sr = (self.package_data.get(repo, {}) or self.package_data.get(name, {})).get("sync", {}).get("pool_sr") if isinstance(getattr(self, "package_data", None), dict) else None
+        had_active_sr = bool(prev_sr and prev_sr.get("status") in ("pending", "pending_outdated", "accepted_pending_sync"))
+
+        if force_refresh or data.get("pool_ahead", 0) > 0 or data.get("is_osc", False) or (getattr(self, "is_scratch", None) is True) or has_pending_in_cache or has_accepted_in_cache or had_active_sr:
+            sr_res = pool_submit.get_package_pool_submission_status(
                 repo,
                 target_project=target_prj,
                 source_project=s_prj,
@@ -2487,6 +2554,9 @@ class SyncWindow(Adw.ApplicationWindow):
                 stable_branch=self.stable_b,
                 force_refresh=force_refresh
             )
+            data["pool_sr"] = sr_res if (sr_res and sr_res.get("status") != "unsubmitted") else None
+        else:
+            data["pool_sr"] = None
         wt_data = self.check_worktrees_for_repo(repo)
         # Always check PRs on priority single-package refresh
         _, pr_data = sb.check_repo_pr(repo, stable_branch=self.stable_b, unstable_branch=self.unstable_b, workspace_path=self.stable_p)
@@ -2505,7 +2575,7 @@ class SyncWindow(Adw.ApplicationWindow):
         if data.get("status") == "success":
             if "pool_sr" not in data and name in self.package_data:
                 prev_sr = self.package_data[name].get("sync", {}).get("pool_sr")
-                if prev_sr:
+                if prev_sr and (data.get("pool_ahead", 0) > 0 or data.get("is_osc", False) or (getattr(self, "is_scratch", None) is True)):
                     data["pool_sr"] = prev_sr
             self.package_data[name]["sync"] = data
             if wt_data:
@@ -4006,7 +4076,7 @@ class SyncWindow(Adw.ApplicationWindow):
             source_prj = resolve_source_obs_project(repo_path, default="")
             target_prj = None
             sync = self.package_data.get(package_name, {}).get("sync") or {}
-            sr = sync.get("pool_sr", {}).get("request") or sync.get("pool_sr") or {}
+            sr = (sync.get("pool_sr") or {}).get("request") or sync.get("pool_sr") or {}
             if sr and sr.get("target_project"):
                 target_prj = sr.get("target_project")
             if not target_prj and repo_path:
@@ -4847,6 +4917,18 @@ class SyncWindow(Adw.ApplicationWindow):
 
             target_prj = getattr(self, "default_target_project", "openSUSE:Factory") or "openSUSE:Factory"
             sr_status = sync.get("pool_sr")
+
+            obs_p_loaded = hasattr(self, "obs_pending_requests") and isinstance(self.obs_pending_requests, dict) and bool(self.obs_pending_requests)
+            obs_a_loaded = hasattr(self, "obs_accepted_requests") and isinstance(self.obs_accepted_requests, dict)
+            is_stale_pending = bool(
+                obs_p_loaded and sr_status and sr_status.get("status") in ("pending", "pending_outdated") and
+                short_name not in self.obs_pending_requests and package_name not in self.obs_pending_requests
+            )
+            is_stale_accepted = bool(
+                obs_a_loaded and sr_status and sr_status.get("status") == "accepted_pending_sync" and
+                short_name not in self.obs_accepted_requests and package_name not in self.obs_accepted_requests
+            )
+
             if not sr_status and (pool_ahead > 0 or pool_status == "OSC Managed"):
                 s_prj = pool_submit.resolve_source_obs_project(repo_path, default="") if repo_path else None
                 sr_status = pool_submit.get_package_pool_submission_status(
@@ -4859,6 +4941,26 @@ class SyncWindow(Adw.ApplicationWindow):
                     stable_branch=getattr(self, "stable_b", "factory"),
                     check_srcmd5=False
                 )
+                if sr_status and sr_status.get("status") == "unsubmitted":
+                    sr_status = None
+                if package_name in self.package_data and "sync" in self.package_data[package_name]:
+                    self.package_data[package_name]["sync"]["pool_sr"] = sr_status
+                    if hasattr(self, "update_row_ui"):
+                        self.update_row_ui(package_name)
+            elif is_stale_pending or is_stale_accepted:
+                s_prj = pool_submit.resolve_source_obs_project(repo_path, default="") if repo_path else None
+                sr_status = pool_submit.get_package_pool_submission_status(
+                    package_name,
+                    target_project=target_prj,
+                    source_project=s_prj,
+                    pending_requests=getattr(self, "obs_pending_requests", None),
+                    accepted_requests=getattr(self, "obs_accepted_requests", None),
+                    pkg_dir=repo_path,
+                    stable_branch=getattr(self, "stable_b", "factory"),
+                    check_srcmd5=False
+                )
+                if sr_status and sr_status.get("status") == "unsubmitted":
+                    sr_status = None
                 if package_name in self.package_data and "sync" in self.package_data[package_name]:
                     self.package_data[package_name]["sync"]["pool_sr"] = sr_status
                     if hasattr(self, "update_row_ui"):
@@ -5715,9 +5817,17 @@ class SyncWindow(Adw.ApplicationWindow):
             isinstance(self.obs_pending_requests, dict) and
             bool(self.obs_pending_requests.get(repo) or self.obs_pending_requests.get(short_repo))
         )
-        if data.get("pool_ahead", 0) > 0 or data.get("is_osc", False) or getattr(self, "is_scratch", False) or has_pending_in_cache:
+        has_accepted_in_cache = bool(
+            hasattr(self, "obs_accepted_requests") and
+            isinstance(self.obs_accepted_requests, dict) and
+            bool(self.obs_accepted_requests.get(repo) or self.obs_accepted_requests.get(short_repo))
+        )
+        prev_sr = (self.package_data.get(repo, {}) or self.package_data.get(name, {})).get("sync", {}).get("pool_sr") if isinstance(getattr(self, "package_data", None), dict) else None
+        had_active_sr = bool(prev_sr and prev_sr.get("status") in ("pending", "pending_outdated", "accepted_pending_sync"))
+
+        if data.get("pool_ahead", 0) > 0 or data.get("is_osc", False) or (getattr(self, "is_scratch", None) is True) or has_pending_in_cache or has_accepted_in_cache or had_active_sr:
             target_prj = getattr(self, "default_target_project", "openSUSE:Factory") or "openSUSE:Factory"
-            data["pool_sr"] = pool_submit.get_package_pool_submission_status(
+            sr_res = pool_submit.get_package_pool_submission_status(
                 repo,
                 target_project=target_prj,
                 source_project=s_prj,
@@ -5726,6 +5836,9 @@ class SyncWindow(Adw.ApplicationWindow):
                 pkg_dir=repo_path,
                 stable_branch=self.stable_b
             )
+            data["pool_sr"] = sr_res if (sr_res and sr_res.get("status") != "unsubmitted") else None
+        else:
+            data["pool_sr"] = None
         wt_data = self.check_worktrees_for_repo(repo)
 
         # Determine whether to check PRs for this package:
@@ -5781,7 +5894,7 @@ class SyncWindow(Adw.ApplicationWindow):
         if data.get("status") == "success":
             if "pool_sr" not in data and name in self.package_data:
                 prev_sr = self.package_data[name].get("sync", {}).get("pool_sr")
-                if prev_sr:
+                if prev_sr and (data.get("pool_ahead", 0) > 0 or data.get("is_osc", False) or (getattr(self, "is_scratch", None) is True)):
                     data["pool_sr"] = prev_sr
             self.package_data[name]["sync"] = data
             if wt_data:

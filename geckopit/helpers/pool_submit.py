@@ -741,7 +741,7 @@ def get_package_pool_submission_status(
         pending_list = pending_requests.get(package_name) or pending_requests.get(pkg_base) or []
 
         # If not found in target_project cache and source_project is known (e.g. scratch checkout targeting a devel project)
-        if not pending_list and source_project:
+        if not pending_list and source_project and source_project not in ("openSUSE:Factory", "GNOME:Next", "GNOME:Factory"):
             pending_list = get_package_pending_obs_requests(package_name, target_project=None, source_project=source_project)
 
     if not isinstance(pkg_dir, str):
