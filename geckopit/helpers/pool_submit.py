@@ -631,6 +631,48 @@ def ensure_origin_ref_fresh(pkg_dir: str, branch: str = "factory") -> bool:
     except Exception:
         return False
 
+def check_pool_gitea_osc_commit_synced(
+    pkg_name: str,
+    sr_id: Optional[str] = None,
+    desc: Optional[str] = None,
+    stable_branch: str = "factory"
+) -> bool:
+    """
+    Queries src.opensuse.org Gitea API to check if an accepted submit request
+    for a non-Git (classic OBS) package has landed in pool/{pkg_name}.git.
+    In classic OBS packages, the backend bot commits 'Accepting request <id> from <src>'
+    directly into the central pool.
+    """
+    try:
+        import sync_backend as sb
+        session = sb.get_http_session()
+        tok = sb.get_gitea_token()
+        headers = {"Authorization": f"token {tok}"} if tok else {}
+        url = f"https://src.opensuse.org/api/v1/repos/pool/{pkg_name}/commits?sha={stable_branch}&limit=30"
+        resp = session.get(url, headers=headers, timeout=6)
+        if resp.status_code == 200:
+            commits = resp.json()
+            if isinstance(commits, list):
+                sr_str = str(sr_id or "")
+                desc_lines = [
+                    l.strip().lstrip("-*+").rstrip(":. ").strip()
+                    for l in (desc or "").splitlines()
+                    if len(l.strip()) > 5 and not l.strip().startswith("---") and "@" not in l
+                ]
+                for c in commits:
+                    msg = (c.get("commit", {}).get("message") or "")
+                    if sr_str and sr_str in msg:
+                        return True
+                    for dl in desc_lines[:3]:
+                        if dl[:40] in msg:
+                            return True
+        elif resp.status_code == 404:
+            return False
+    except Exception:
+        pass
+    return False
+
+
 def is_accepted_sr_already_synced(
     pkg_dir: str,
     sr: Dict[str, Any],
@@ -642,8 +684,9 @@ def is_accepted_sr_already_synced(
     meaning the package is ready for new submissions or has new unsubmitted changes.
     Returns:
     - True if real unsubmitted packaging differences exist in OBS (new changes ready to submit),
-      if the local origin ref is already in sync with pool, or if the accepted changes have
-      already landed in refs/pool/{stable_branch}.
+      if the local origin ref is already in sync with pool, if the accepted changes have
+      already landed in refs/pool/{stable_branch}, or for non-Git packages, if the central
+      pool records the 'Accepting request <id>' commit.
     - False if there are no new differences between source and target in OBS and pool ref is
       behind origin (meaning it is truly waiting for the central pool Git mirror to catch up).
     """
@@ -651,6 +694,7 @@ def is_accepted_sr_already_synced(
         return False
 
     pkg_name = os.path.basename(os.path.abspath(pkg_dir)).split("/")[-1]
+    target_pkg = sr.get("target_package") or pkg_name
     src_prj = sr.get("source_project") or resolve_source_obs_project(pkg_dir, default="", package_name=pkg_name, target_project=target_project)
 
     # 1. Primary check: check OBS ground truth differences
@@ -659,7 +703,23 @@ def is_accepted_sr_already_synced(
         if has_diff:
             return True
 
-    # 2. Check if local origin ref is already in sync with pool ref
+    # 2. Devel project targets do not mirror to central pool; accepted state is final
+    if target_project and target_project != "openSUSE:Factory":
+        return True
+
+    # 3. Non-Git / OSC managed package (.osc without .git):
+    # In non-Git packages, the backend bot commits 'Accepting request <id> from <src>' directly to pool
+    is_osc = os.path.isdir(os.path.join(pkg_dir, ".osc")) and not os.path.exists(os.path.join(pkg_dir, ".git"))
+    if is_osc:
+        return check_pool_gitea_osc_commit_synced(
+            target_pkg,
+            sr.get("id"),
+            desc=sr.get("description"),
+            stable_branch=stable_branch
+        )
+
+    # 4. Git-managed packages: the bot synchronizes the actual git trees from the source repository.
+    # Check if local origin ref has caught up with pool ref (rev-list count == 0)
     ensure_origin_ref_fresh(pkg_dir, branch=stable_branch)
     ensure_pool_ref_fresh(pkg_dir, stable_branch=stable_branch)
     pool_ref = f"refs/pool/{stable_branch}"
@@ -674,20 +734,7 @@ def is_accepted_sr_already_synced(
     except Exception:
         pass
 
-    # 3. Check if request ID landed in pool git ref
-    sr_id = sr.get("id")
-    if sr_id:
-        try:
-            res_id = subprocess.run(
-                ["git", "-C", pkg_dir, "log", pool_ref, "-n", "30", f"--grep={sr_id}"],
-                capture_output=True, text=True
-            )
-            if res_id.returncode == 0 and res_id.stdout.strip():
-                return True
-        except Exception:
-            pass
-
-    # 4. Check if the SR description landed in pool git ref
+    # 5. Check if git commit messages on pool match the changelog entries from the SR description
     desc = sr.get("description", "").strip()
     if desc:
         try:
@@ -706,6 +753,29 @@ def is_accepted_sr_already_synced(
                     break
         except Exception:
             pass
+
+    # 6. Fallback for Git packages: check if remote pool repository HEAD matches origin HEAD directly
+    try:
+        origin_head_res = subprocess.run(
+            ["git", "-C", pkg_dir, "rev-parse", origin_ref],
+            capture_output=True, text=True
+        )
+        if origin_head_res.returncode == 0 and origin_head_res.stdout.strip():
+            origin_head = origin_head_res.stdout.strip()
+            import sync_backend as sb
+            session = sb.get_http_session()
+            tok = sb.get_gitea_token()
+            headers = {"Authorization": f"token {tok}"} if tok else {}
+            url = f"https://src.opensuse.org/api/v1/repos/pool/{target_pkg}/commits?sha={stable_branch}&limit=1"
+            resp = session.get(url, headers=headers, timeout=6)
+            if resp.status_code == 200:
+                commits = resp.json()
+                if isinstance(commits, list) and commits:
+                    remote_sha = commits[0].get("sha")
+                    if remote_sha == origin_head:
+                        return True
+    except Exception:
+        pass
 
     return False
 

@@ -1716,6 +1716,59 @@ class TestSyncWindow(unittest.TestCase):
                     self.assertIsNone(mock_win.package_data['gnome-software']['sync']['pool_sr'])
                     mock_win.update_row_ui.assert_called_with('gnome-software')
 
+    def test_update_detail_sync_ui_osc_clears_accepted_and_synced_sr(self):
+        """Verifies that when an OSC-managed package has an accepted SR in cache that has synced to pool, update_detail_sync_ui clears it and shows OSC Managed."""
+        mock_win = mock.Mock()
+        mock_win.current_selected_package = 'X11:Wayland/wayland-protocols'
+        mock_win.stable_b = 'factory'
+        mock_win.default_target_project = 'openSUSE:Factory'
+        mock_win.stable_pool_lbl = mock.Mock()
+        mock_win.pull_pool_btn = mock.Mock()
+        mock_win.submit_pool_btn = mock.Mock()
+        mock_win.osc_ci_btn = mock.Mock()
+        mock_win.pull_stable_btn = mock.Mock()
+        mock_win.push_stable_btn = mock.Mock()
+        mock_win.unstable_branch_lbl = mock.Mock()
+        mock_win.catchup_merge_btn = mock.Mock()
+        mock_win.create_pr_btn = mock.Mock()
+        mock_win.config.get_active_profile.return_value = {'is_scratch': False}
+        mock_win.get_mapped_worktree_path.return_value = '/mock/X11:Wayland/wayland-protocols'
+        mock_win.update_row_ui = mock.Mock()
+
+        mock_win.obs_pending_requests = {}
+        mock_win.obs_accepted_requests = {'wayland-protocols': [{'id': '1393870', 'state': 'accepted'}]}
+        mock_win.package_data = {
+            'X11:Wayland/wayland-protocols': {
+                'sync': {
+                    'is_osc': True,
+                    'osc_project': 'X11:Wayland',
+                    'osc_package': 'wayland-protocols',
+                    'pool_ahead': 0,
+                    'pool_behind': 0,
+                    'pool_status': 'OSC Managed',
+                    'pool_sr': {
+                        'status': 'accepted_pending_sync',
+                        'request_id': '1393870',
+                        'request': {
+                            'id': '1393870',
+                            'state': 'accepted',
+                            'source_project': 'X11:Wayland',
+                            'target_project': 'openSUSE:Factory'
+                        }
+                    }
+                },
+                'pr': {'has_pr': False, 'prs': []}
+            }
+        }
+
+        with mock.patch('pool_submit.is_accepted_sr_already_synced', return_value=True):
+            with mock.patch('pool_submit.get_package_pool_submission_status', return_value={'status': 'unsubmitted'}):
+                SyncWindow.update_detail_sync_ui(mock_win, 'X11:Wayland/wayland-protocols')
+                markup = mock_win.stable_pool_lbl.set_markup.call_args[0][0]
+                self.assertIn('OSC Managed [X11:Wayland]', markup)
+                self.assertIsNone(mock_win.package_data['X11:Wayland/wayland-protocols']['sync']['pool_sr'])
+                mock_win.update_row_ui.assert_called_with('X11:Wayland/wayland-protocols')
+
     def test_add_sync_result_does_not_resurrect_stale_sr_when_in_sync(self):
         """Verifies that add_sync_result does not restore prev_sr when local package is in sync with pool."""
         mock_win = mock.Mock()

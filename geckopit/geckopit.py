@@ -4926,7 +4926,15 @@ class SyncWindow(Adw.ApplicationWindow):
             )
             is_stale_accepted = bool(
                 obs_a_loaded and sr_status and sr_status.get("status") == "accepted_pending_sync" and
-                short_name not in self.obs_accepted_requests and package_name not in self.obs_accepted_requests
+                (
+                    (short_name not in self.obs_accepted_requests and package_name not in self.obs_accepted_requests) or
+                    (repo_path and pool_submit.is_accepted_sr_already_synced(
+                        repo_path,
+                        sr_status.get("request") or sr_status,
+                        stable_branch=getattr(self, "stable_b", "factory"),
+                        target_project=target_prj
+                    ))
+                )
             )
 
             if not sr_status and (pool_ahead > 0 or pool_status == "OSC Managed"):

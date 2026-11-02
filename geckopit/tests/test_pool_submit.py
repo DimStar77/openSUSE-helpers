@@ -447,6 +447,58 @@ r367 | unknown | 2026-10-22 14:14:00 | 6341df4d71d5bcfef3f4adb4394a2231 | 3.0.24
                 synced = pool_submit.is_accepted_sr_already_synced(tmpdir, sr, stable_branch="factory")
                 self.assertFalse(synced)
 
+    def test_is_accepted_sr_already_synced_osc_package(self):
+        """Verifies is_accepted_sr_already_synced inspects Gitea pool commits for non-Git / OSC packages."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.makedirs(os.path.join(tmpdir, ".osc"))
+            sr = {
+                "id": "1393870",
+                "state": "accepted",
+                "target_package": "wayland-protocols",
+                "source_project": "X11:Wayland",
+                "description": ""
+            }
+            with patch("pool_submit.has_real_obs_diff", return_value=(False, "")):
+                # 1. When Gitea pool API reports commit synced -> True
+                with patch("pool_submit.check_pool_gitea_osc_commit_synced", return_value=True) as mock_check:
+                    synced = pool_submit.is_accepted_sr_already_synced(tmpdir, sr, stable_branch="factory")
+                    self.assertTrue(synced)
+                    mock_check.assert_called_with("wayland-protocols", "1393870", desc="", stable_branch="factory")
+
+                # 2. When Gitea pool API reports commit not yet synced -> False
+                with patch("pool_submit.check_pool_gitea_osc_commit_synced", return_value=False) as mock_check:
+                    synced = pool_submit.is_accepted_sr_already_synced(tmpdir, sr, stable_branch="factory")
+                    self.assertFalse(synced)
+
+    def test_is_accepted_sr_already_synced_git_package_remote_sha(self):
+        """Verifies that for Git packages, is_accepted_sr_already_synced checks if remote pool HEAD matches origin HEAD."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.makedirs(os.path.join(tmpdir, ".git"))
+            sr = {
+                "id": "1387148",
+                "state": "accepted",
+                "target_package": "gnome-software",
+                "source_project": "GNOME:Factory",
+                "description": "- Update to version 51.1"
+            }
+            with patch("pool_submit.has_real_obs_diff", return_value=(False, "")),                  patch("pool_submit.ensure_origin_ref_fresh"),                  patch("pool_submit.ensure_pool_ref_fresh"):
+                def mock_subp(cmd, **kwargs):
+                    if "rev-list" in cmd:
+                        return MagicMock(returncode=0, stdout="2\n")
+                    if "log" in cmd:
+                        return MagicMock(returncode=0, stdout="")
+                    if "rev-parse" in cmd:
+                        return MagicMock(returncode=0, stdout="1a3009a5\n")
+                    return MagicMock(returncode=1, stdout="")
+
+                with patch("subprocess.run", side_effect=mock_subp):
+                    mock_resp = MagicMock(status_code=200)
+                    mock_resp.json.return_value = [{"sha": "1a3009a5"}]
+                    with patch("sync_backend.get_http_session") as mock_sess:
+                        mock_sess.return_value.get.return_value = mock_resp
+                        synced = pool_submit.is_accepted_sr_already_synced(tmpdir, sr, stable_branch="factory")
+                        self.assertTrue(synced)
+
     def test_get_git_obs_meta_project(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             # 1. Without .git -> None
