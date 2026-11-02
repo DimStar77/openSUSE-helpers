@@ -1226,8 +1226,8 @@ class SyncWindow(Adw.ApplicationWindow):
         self.detail_stack.set_visible_child_name("empty")
         self.current_selected_package = None
 
-        # Re-trigger background scans
-        self.refresh_all()
+        # Re-trigger background scans without redundant repository re-discovery
+        self.refresh_all(discover_repos=False)
 
     def get_mapped_worktree_path(self, package_name, target_branch):
         active_prof = self.config.get_active_profile()
@@ -2319,9 +2319,10 @@ class SyncWindow(Adw.ApplicationWindow):
             self.master_list_box.select_row(self.package_rows[prev_selected])
             self.current_selected_package = prev_selected
 
-    def refresh_all(self):
-        # Re-discover workspace repositories on disk to catch added or removed packages
-        self.reload_workspace_repositories()
+    def refresh_all(self, discover_repos=True):
+        if discover_repos:
+            # Re-discover workspace repositories on disk to catch added or removed packages
+            self.reload_workspace_repositories()
 
         # Ensure rows are fully populated
         if not getattr(self, "package_rows", None):
@@ -2336,32 +2337,50 @@ class SyncWindow(Adw.ApplicationWindow):
         self.refreshed_version_packages = set()
         self.refreshed_packages = set()
         self.scan_generation = getattr(self, "scan_generation", 0) + 1
+        current_gen = self.scan_generation
 
         # Run initial key probe in a background thread to prevent UI freezing
         # while forcing the SSH key unlock dialog to be single-threaded.
-        threading.Thread(target=self.run_initial_key_probe_then_scan, daemon=True).start()
+        threading.Thread(target=self.run_initial_key_probe_then_scan, args=(current_gen,), daemon=True).start()
 
-    def run_initial_key_probe_then_scan(self):
-        if self.repos:
-            # Probe exactly one repo to trigger the SSH unlock dialog sequentially
+    def run_initial_key_probe_then_scan(self, gen=None):
+        if gen is not None and gen != getattr(self, "scan_generation", 0):
+            return
+        if self.repos and getattr(self, "stable_p", None):
             first_repo = self.repos[0]
             repo_path = os.path.join(self.stable_p, first_repo)
-            try:
-                sb.run_tracked(
-                    ['git', '-C', repo_path, 'fetch', '--quiet', 'origin'],
-                    capture_output=True
-                )
-            except Exception:
-                pass
+            is_osc = os.path.isdir(os.path.join(repo_path, ".osc")) and not os.path.exists(os.path.join(repo_path, ".git"))
+            if not is_osc:
+                try:
+                    sb.run_tracked(
+                        ['git', '-C', repo_path, 'fetch', '--quiet', 'origin'],
+                        capture_output=True,
+                        timeout=10
+                    )
+                except Exception:
+                    pass
 
+        if gen is not None and gen != getattr(self, "scan_generation", 0):
+            return
         # Now trigger the parallel scans on the main GLib thread safely!
-        GLib.idle_add(self.trigger_bulk_scans)
+        if gen is not None:
+            GLib.idle_add(self.trigger_bulk_scans, gen)
+        else:
+            GLib.idle_add(self.trigger_bulk_scans)
 
-    def load_obs_requests_cache(self):
+    def load_obs_requests_cache(self, gen=None):
         """Fetches the project-wide pending and accepted requests collection from OBS."""
+        if gen is not None and gen != getattr(self, "scan_generation", 0):
+            return
         try:
-            self.obs_pending_requests = dict(pool_submit.get_pending_obs_requests("openSUSE:Factory"))
-            self.obs_accepted_requests = dict(pool_submit.get_recently_accepted_obs_requests("openSUSE:Factory"))
+            pending = dict(pool_submit.get_pending_obs_requests("openSUSE:Factory"))
+            if gen is not None and gen != getattr(self, "scan_generation", 0):
+                return
+            accepted = dict(pool_submit.get_recently_accepted_obs_requests("openSUSE:Factory"))
+            if gen is not None and gen != getattr(self, "scan_generation", 0):
+                return
+            self.obs_pending_requests = pending
+            self.obs_accepted_requests = accepted
 
             # Also pre-fetch active submit requests from user's staging/home project if in Scratchpad workspace
             if getattr(self, "is_scratch", None) is True:
@@ -2379,6 +2398,9 @@ class SyncWindow(Adw.ApplicationWindow):
                 except Exception:
                     pass
 
+            if gen is not None and gen != getattr(self, "scan_generation", 0):
+                return
+
             target_prj = self.default_target_project if isinstance(getattr(self, "default_target_project", None), str) else "openSUSE:Factory"
             stable_p = self.stable_p if isinstance(getattr(self, "stable_p", None), str) else None
             stable_b = self.stable_b if isinstance(getattr(self, "stable_b", None), str) else "factory"
@@ -2386,6 +2408,8 @@ class SyncWindow(Adw.ApplicationWindow):
             packages_to_update = []
             if hasattr(self, "package_data") and isinstance(self.package_data, dict):
                 for pkg, pdata in list(self.package_data.items()):
+                    if gen is not None and gen != getattr(self, "scan_generation", 0):
+                        return
                     sync_info = pdata.get("sync") if isinstance(pdata, dict) else None
                     if not isinstance(sync_info, dict):
                         continue
@@ -2411,6 +2435,9 @@ class SyncWindow(Adw.ApplicationWindow):
                             elif new_st != sr:
                                 sync_info["pool_sr"] = new_st
                                 packages_to_update.append(pkg)
+
+            if gen is not None and gen != getattr(self, "scan_generation", 0):
+                return
 
             for pkg in packages_to_update:
                 GLib.idle_add(self.update_row_ui, pkg)
@@ -2446,7 +2473,9 @@ class SyncWindow(Adw.ApplicationWindow):
             self.obs_pending_requests = {}
             self.obs_accepted_requests = {}
 
-    def trigger_bulk_scans(self):
+    def trigger_bulk_scans(self, gen=None):
+        if gen is not None and gen != getattr(self, "scan_generation", 0):
+            return
         if not self.repos:
             self.sidebar_progress_label.set_text("No packages found")
             return
@@ -2459,7 +2488,7 @@ class SyncWindow(Adw.ApplicationWindow):
 
         # Query OBS active requests snapshot once in background
         try:
-            self.sync_executor.submit(self.load_obs_requests_cache)
+            self.sync_executor.submit(self.load_obs_requests_cache, current_gen)
         except RuntimeError:
             pass
 
@@ -4085,10 +4114,8 @@ class SyncWindow(Adw.ApplicationWindow):
                 target_prj = getattr(self, "default_target_project", "openSUSE:Factory") or "openSUSE:Factory"
 
             if hasattr(self, "diff_perspective_lbl"):
-                if dirty:
-                    self.diff_perspective_lbl.set_markup(f"<span weight='bold' foreground='#e5a50a'>Uncommitted Local Changes (osc diff)</span>")
-                else:
-                    self.diff_perspective_lbl.set_markup(f"<span weight='bold' foreground='#3584e4'>{source_prj} vs. {target_prj} (osc rdiff)</span>")
+                lbl_markup = "<span weight='bold' foreground='#e5a50a'>Uncommitted Local Changes (osc diff)</span>" if dirty else f"<span weight='bold' foreground='#3584e4'>{source_prj} vs. {target_prj} (osc rdiff)</span>"
+                GLib.idle_add(self.diff_perspective_lbl.set_markup, lbl_markup)
 
             if dirty:
                 try:
@@ -4918,44 +4945,25 @@ class SyncWindow(Adw.ApplicationWindow):
             target_prj = getattr(self, "default_target_project", "openSUSE:Factory") or "openSUSE:Factory"
             sr_status = sync.get("pool_sr")
 
+            # Fast in-memory check against loaded OBS snapshot (0ms, zero main-thread I/O)
             obs_p_loaded = hasattr(self, "obs_pending_requests") and isinstance(self.obs_pending_requests, dict) and bool(self.obs_pending_requests)
             obs_a_loaded = hasattr(self, "obs_accepted_requests") and isinstance(self.obs_accepted_requests, dict)
-            is_stale_pending = bool(
-                obs_p_loaded and sr_status and sr_status.get("status") in ("pending", "pending_outdated") and
-                short_name not in self.obs_pending_requests and package_name not in self.obs_pending_requests
-            )
-            is_stale_accepted = bool(
-                obs_a_loaded and sr_status and sr_status.get("status") == "accepted_pending_sync" and
-                (
-                    (short_name not in self.obs_accepted_requests and package_name not in self.obs_accepted_requests) or
-                    (repo_path and pool_submit.is_accepted_sr_already_synced(
-                        repo_path,
-                        sr_status.get("request") or sr_status,
-                        stable_branch=getattr(self, "stable_b", "factory"),
-                        target_project=target_prj
-                    ))
-                )
-            )
-
-            if not sr_status and (pool_ahead > 0 or pool_status == "OSC Managed"):
-                s_prj = pool_submit.resolve_source_obs_project(repo_path, default="") if repo_path else None
-                sr_status = pool_submit.get_package_pool_submission_status(
-                    package_name,
-                    target_project=target_prj,
-                    source_project=s_prj,
-                    pending_requests=getattr(self, "obs_pending_requests", None),
-                    accepted_requests=getattr(self, "obs_accepted_requests", None),
-                    pkg_dir=repo_path,
-                    stable_branch=getattr(self, "stable_b", "factory"),
-                    check_srcmd5=False
-                )
-                if sr_status and sr_status.get("status") == "unsubmitted":
+            if obs_p_loaded and sr_status and sr_status.get("status") in ("pending", "pending_outdated"):
+                if short_name not in self.obs_pending_requests and package_name not in self.obs_pending_requests:
                     sr_status = None
-                if package_name in self.package_data and "sync" in self.package_data[package_name]:
-                    self.package_data[package_name]["sync"]["pool_sr"] = sr_status
-                    if hasattr(self, "update_row_ui"):
-                        self.update_row_ui(package_name)
-            elif is_stale_pending or is_stale_accepted:
+                    if package_name in self.package_data and "sync" in self.package_data[package_name]:
+                        self.package_data[package_name]["sync"]["pool_sr"] = None
+                        if hasattr(self, "update_row_ui"):
+                            self.update_row_ui(package_name)
+            elif obs_a_loaded and sr_status and sr_status.get("status") == "accepted_pending_sync":
+                if short_name not in self.obs_accepted_requests and package_name not in self.obs_accepted_requests:
+                    sr_status = None
+                    if package_name in self.package_data and "sync" in self.package_data[package_name]:
+                        self.package_data[package_name]["sync"]["pool_sr"] = None
+                        if hasattr(self, "update_row_ui"):
+                            self.update_row_ui(package_name)
+
+            if not sr_status and pool_ahead > 0:
                 s_prj = pool_submit.resolve_source_obs_project(repo_path, default="") if repo_path else None
                 sr_status = pool_submit.get_package_pool_submission_status(
                     package_name,

@@ -1716,8 +1716,8 @@ class TestSyncWindow(unittest.TestCase):
                     self.assertIsNone(mock_win.package_data['gnome-software']['sync']['pool_sr'])
                     mock_win.update_row_ui.assert_called_with('gnome-software')
 
-    def test_update_detail_sync_ui_osc_clears_accepted_and_synced_sr(self):
-        """Verifies that when an OSC-managed package has an accepted SR in cache that has synced to pool, update_detail_sync_ui clears it and shows OSC Managed."""
+    def test_update_detail_sync_ui_osc_clean_zero_io(self):
+        """Verifies that update_detail_sync_ui renders clean OSC checkouts instantly without triggering synchronous network or subprocess calls."""
         mock_win = mock.Mock()
         mock_win.current_selected_package = 'X11:Wayland/wayland-protocols'
         mock_win.stable_b = 'factory'
@@ -1736,7 +1736,7 @@ class TestSyncWindow(unittest.TestCase):
         mock_win.update_row_ui = mock.Mock()
 
         mock_win.obs_pending_requests = {}
-        mock_win.obs_accepted_requests = {'wayland-protocols': [{'id': '1393870', 'state': 'accepted'}]}
+        mock_win.obs_accepted_requests = {}
         mock_win.package_data = {
             'X11:Wayland/wayland-protocols': {
                 'sync': {
@@ -1746,28 +1746,17 @@ class TestSyncWindow(unittest.TestCase):
                     'pool_ahead': 0,
                     'pool_behind': 0,
                     'pool_status': 'OSC Managed',
-                    'pool_sr': {
-                        'status': 'accepted_pending_sync',
-                        'request_id': '1393870',
-                        'request': {
-                            'id': '1393870',
-                            'state': 'accepted',
-                            'source_project': 'X11:Wayland',
-                            'target_project': 'openSUSE:Factory'
-                        }
-                    }
+                    'pool_sr': None
                 },
                 'pr': {'has_pr': False, 'prs': []}
             }
         }
 
-        with mock.patch('pool_submit.is_accepted_sr_already_synced', return_value=True):
-            with mock.patch('pool_submit.get_package_pool_submission_status', return_value={'status': 'unsubmitted'}):
-                SyncWindow.update_detail_sync_ui(mock_win, 'X11:Wayland/wayland-protocols')
-                markup = mock_win.stable_pool_lbl.set_markup.call_args[0][0]
-                self.assertIn('OSC Managed [X11:Wayland]', markup)
-                self.assertIsNone(mock_win.package_data['X11:Wayland/wayland-protocols']['sync']['pool_sr'])
-                mock_win.update_row_ui.assert_called_with('X11:Wayland/wayland-protocols')
+        with mock.patch('pool_submit.get_package_pool_submission_status') as mock_sub:
+            SyncWindow.update_detail_sync_ui(mock_win, 'X11:Wayland/wayland-protocols')
+            mock_sub.assert_not_called()
+            markup = mock_win.stable_pool_lbl.set_markup.call_args[0][0]
+            self.assertIn('OSC Managed [X11:Wayland]', markup)
 
     def test_add_sync_result_does_not_resurrect_stale_sr_when_in_sync(self):
         """Verifies that add_sync_result does not restore prev_sr when local package is in sync with pool."""
@@ -1829,6 +1818,23 @@ class TestSyncWindow(unittest.TestCase):
             self.assertEqual(mock_win.package_data['AppStream']['sync']['pool_sr']['request_id'], '1393571')
             mock_idle.assert_any_call(mock_win.update_row_ui, 'gnome-software')
             mock_idle.assert_any_call(mock_win.update_detail_sync_ui, 'gnome-software')
+
+    def test_load_obs_requests_cache_generation_abort(self):
+        """Verifies load_obs_requests_cache aborts without side effects when workspace switches (scan_generation advances)."""
+        mock_win = mock.Mock()
+        mock_win.scan_generation = 2
+        mock_win.package_data = {
+            'pkg1': {
+                'sync': {'pool_sr': {'status': 'pending', 'request_id': '123'}}
+            }
+        }
+
+        with mock.patch('pool_submit.get_pending_obs_requests') as mock_pending,              mock.patch('geckopit.GLib.idle_add') as mock_idle:
+            # Called with old generation 1 while scan_generation is 2
+            SyncWindow.load_obs_requests_cache(mock_win, gen=1)
+            mock_pending.assert_not_called()
+            mock_idle.assert_not_called()
+            self.assertEqual(mock_win.package_data['pkg1']['sync']['pool_sr']['status'], 'pending')
 
     def test_update_detail_sync_ui_branch_stream_pr(self):
         mock_win = mock.Mock()
