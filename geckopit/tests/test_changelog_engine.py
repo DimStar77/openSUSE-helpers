@@ -887,5 +887,59 @@ Version: 2026.10.24
             mock_fetch.assert_called_once_with("https://download.live555.com/changelog.txt", "2026.10.24")
 
 
+
+    def test_format_changelog_entry_gtk_vnc_date_header_and_o_bullets(self):
+        """Verifies NEWS diffs with date-first headers (Nov  5, 2026: Release 1.6.0) and 'o' bullets are parsed."""
+        diff_text = """--- NEWS.old
++++ NEWS.new
+@@ -1,5 +1,15 @@
+     GTK VNC News
+     ============
++
++Nov  5, 2026: Release 1.6.0
++===========================
++
++ o Set gmp min version to 6.2.0
++ o Avoid accidental build dep on glib 2.76
++ o Keep tight encoding available even when jpeg support
++   is not built.
++
+ Feb  7, 2025: Release 1.5.0
+ ===========================
+"""
+        res = format_changelog_entry(diff_text, "1.6.0")
+        self.assertEqual(res.splitlines()[0], "- Update to version 1.6.0:")
+        self.assertIn("  * Set gmp min version to 6.2.0", res)
+        self.assertIn("  * Avoid accidental build dep on glib 2.76", res)
+        self.assertIn("  * Keep tight encoding available even when jpeg support is not built.", res)
+        self.assertNotIn("Release 1.5.0", res)
+        self.assertNotIn("No changelog found", res)
+
+    def test_date_first_release_headers(self):
+        """Verifies is_release_header_line matches date-prefixed release headers."""
+        from helpers.upgrade.changelog import is_release_header_line
+        headers = [
+            "Nov  5, 2026: Release 1.6.0",
+            "Feb  7, 2025: Release 1.5.0",
+            "2026-11-05: Release 1.6.0",
+            "2026-11-05 - 1.6.0",
+            "15 October 2026: Version 2.0",
+        ]
+        for h in headers:
+            self.assertTrue(is_release_header_line(h, h), f"Failed to recognize header: {h}")
+
+    def test_o_bullet_character(self):
+        """Verifies RE_BULLET recognizes lowercase 'o' bullets."""
+        from helpers.upgrade.changelog import RE_BULLET
+        m1 = RE_BULLET.match(" o Some feature")
+        self.assertIsNotNone(m1)
+        self.assertEqual(m1.group(2), "o")
+        self.assertEqual(m1.group(3), "Some feature")
+
+        m2 = RE_BULLET.match("   o Indented feature")
+        self.assertIsNotNone(m2)
+        self.assertEqual(m2.group(2), "o")
+        self.assertEqual(m2.group(3), "Indented feature")
+
 if __name__ == '__main__':
     unittest.main()

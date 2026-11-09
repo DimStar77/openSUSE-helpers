@@ -72,7 +72,25 @@ RE_DATE_HEADER = re.compile(
     re.IGNORECASE
 )
 RE_UNDERLINE = re.compile(r'^[=\-~_]{2,}$')
-RE_BULLET = re.compile(r'^(\s*)([*•\-+])\s+(.*)')
+_DATE_SPEC = (
+    rf"(?:"
+    rf"(?:{_DAYS}[,\s]+)?"
+    rf"(?:"
+    rf"{_MONTHS}[.\s]+\d{{1,2}}(?:st|nd|rd|th)?[-,\s]+\d{{4}}|"
+    rf"\d{{1,2}}(?:st|nd|rd|th)?[-.\s]+(?:of\s+)?{_MONTHS}[-,\s]+\d{{4}}|"
+    rf"{_MONTHS}[,\s]+\d{{4}}|"
+    rf"\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|"
+    rf"\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{4}}"
+    rf")"
+    rf")"
+)
+
+RE_DATE_VER_HEADER = re.compile(
+    rf"^{_DATE_SPEC}\s*[:\-–—]\s*([a-zA-Z0-9_\-]+\s+)?(version\s+|release\s+)?v?\d+[\d._rcbetalpha+-]*\s*$",
+    re.IGNORECASE
+)
+
+RE_BULLET = re.compile(r'^(\s*)([*•\-+o])\s+(.*)')
 
 
 def is_date_line(line_content: str, stripped_text: str) -> bool:
@@ -103,6 +121,8 @@ def is_release_header_line(line_content: str, stripped_text: str) -> bool:
             RE_RELEASE_HEADER.match(clean_markdown)
             or RE_VER_HEADER.match(clean_markdown)
             or RE_VER_HEADER.match(clean_bracket)
+            or RE_DATE_VER_HEADER.match(clean_markdown)
+            or RE_DATE_VER_HEADER.match(clean_bracket)
         )
 
     # Indented bullets are sub-items, never release section headers
@@ -118,6 +138,8 @@ def is_release_header_line(line_content: str, stripped_text: str) -> bool:
         RE_RELEASE_HEADER.match(text)
         or RE_VER_HEADER.match(text)
         or RE_VER_HEADER.match(clean_bracket)
+        or RE_DATE_VER_HEADER.match(text)
+        or RE_DATE_VER_HEADER.match(clean_bracket)
     )
 
 
@@ -449,7 +471,7 @@ class BaseChangelogStrategy(ABC):
 
                 sub_level = 1
                 if current_header:
-                    if bullet_char == '-' and indent_spaces >= 2 and current_parent_bullet:
+                    if indent_spaces >= 2 and current_parent_bullet:
                         sub_level = 2
                     elif bullet_text.endswith(':'):
                         sub_level = 1
@@ -481,11 +503,11 @@ class GnomeNewsStrategy(BaseChangelogStrategy):
     name = "gnome_news"
 
     def can_handle(self, text: str) -> bool:
-        if re.search(r'^\+{3}\s+[ab]/(?:.*(?:NEWS|ChangeLog))\b', text, re.MULTILINE):
+        if re.search(r'^\+{3}\s+(?:[ab]/)?.*(?:NEWS|ChangeLog)\b', text, re.MULTILINE | re.IGNORECASE):
             return True
         if re.search(r'^\+?(?:Overview\s+of\s+changes|News\s+in|New\s+in|Changes\s+in)\b', text, re.MULTILINE | re.IGNORECASE):
             return True
-        if re.search(r'^[=\-~_]{2,}$', text, re.MULTILINE):
+        if re.search(r'^\+?[=\-~_]{2,}$', text, re.MULTILINE):
             return True
         return False
 
@@ -499,7 +521,11 @@ class GnomeNewsStrategy(BaseChangelogStrategy):
             return False
         if re.search(r'\b(?:CVE|GHSA)-\d+', stripped_text, re.IGNORECASE):
             return False
-        return bool(RE_RELEASE_HEADER.match(stripped_text) or RE_VER_HEADER.match(stripped_text))
+        return bool(
+            RE_RELEASE_HEADER.match(stripped_text)
+            or RE_VER_HEADER.match(stripped_text)
+            or RE_DATE_VER_HEADER.match(stripped_text)
+        )
 
 
 class MarkdownChangelogStrategy(BaseChangelogStrategy):
@@ -536,6 +562,8 @@ class MarkdownChangelogStrategy(BaseChangelogStrategy):
                 RE_RELEASE_HEADER.match(clean)
                 or RE_VER_HEADER.match(clean)
                 or RE_VER_HEADER.match(clean_bracket)
+                or RE_DATE_VER_HEADER.match(clean)
+                or RE_DATE_VER_HEADER.match(clean_bracket)
             )
 
         # Top-level Markdown bulleted headers (e.g. '* Version 51.0.9 (2026-10-11)', '* [1.2.0] - 2026-10-20')
@@ -549,6 +577,8 @@ class MarkdownChangelogStrategy(BaseChangelogStrategy):
                 RE_RELEASE_HEADER.match(text)
                 or RE_VER_HEADER.match(text)
                 or RE_VER_HEADER.match(clean_bracket)
+                or RE_DATE_VER_HEADER.match(text)
+                or RE_DATE_VER_HEADER.match(clean_bracket)
             )
 
         return False
