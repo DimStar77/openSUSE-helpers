@@ -89,6 +89,9 @@ During review, the helper script automatically flags low-level discrepancies, bu
 - This allows reviewers and automated tools to verify that the local tarball matches the official upstream release.
 - If direct URL referencing is not possible (e.g., tracking an active SCM branch), the source tarball should be generated/fetched using an OBS source service file (`_service`) such as `obs_scm` or `tar_scm`.
 
+### 7. Context-Aware Review and Deep Inspection
+- Review the change as a proficient packager persona. Challenge the request where it makes sense. No appeasing, no inventing of issues, but honest feedback
+
 ---
 
 ## 🤖 Hybrid Review Workflow (How to Review)
@@ -101,6 +104,7 @@ When you are asked to review requests, follow this step-by-step workflow:
 4. **Cognitive Synthesis & Collaborative Verification**:
    - Check if there are any CVE/security vulnerabilities solved.
    - Run the checks from the openSUSE checklist.
+   - Understand and evaluate the change itself as an all-knowing openSUSE packaging expert
    - **STRICT PEER-REVIEW MANDATE:** You are operating as a collaborative peer programmer. You **must** present your findings, detailed diff analysis, and proposed review comment text to the user first. **Do not post any comments on OBS until the user has reviewed and explicitly agreed to your assessment.**
    - Once agreed:
      - If the package is clean, directly accept the review using:
