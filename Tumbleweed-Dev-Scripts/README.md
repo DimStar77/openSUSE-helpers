@@ -168,6 +168,38 @@ Below is an alphabetical reference explaining the purpose, syntax, and behaviors
 
 ---
 
+### `pool_prs.py` / `pool-prs`
+
+*   **Description:** Queries and summarizes pull requests across all repositories in a Gitea organization (default: `pool/`) targeting a specific release branch (default: `factory`).
+*   **Usage:**
+    ```bash
+    # List all open PRs in pool/ targeting factory
+    pool-prs
+
+    # Filter by specific package or pattern
+    pool-prs gdb
+    pool-prs "perl-*"
+
+    # Filter by target branch or list across all branches
+    pool-prs -b leap-16.1
+    pool-prs -b all
+
+    # Show only PRs with merge conflicts
+    pool-prs -c
+
+    # Output options (URLs for piping or machine-readable JSON)
+    pool-prs --urls
+    pool-prs --json
+    pool-prs -U        # Display PR URLs in table output
+    ```
+*   **How it works:**
+    1.  Authenticates with Gitea using `GITEA_TOKEN` or `~/.config/tea/config.yml` (falling back to unauthenticated public access if unconfigured).
+    2.  Paginates `/api/v1/repos/issues/search` to discover all pull request stubs across the organization in 1-2 requests.
+    3.  Fans out with a high-throughput connection-pooled worker pool (`ThreadPoolExecutor`) to inspect `base.ref` target branches and mergeability (`mergeable == False` flags conflicts).
+    4.  Renders an aligned, color-coded status table, short one-line summaries, URL streams, or raw JSON.
+
+---
+
 ### `print-obsolete-prjconf.py`
 
 *   **Description:** Scans the `openSUSE:Factory` project configuration (`prjconf`) to detect obsolete or non-existent entries.
