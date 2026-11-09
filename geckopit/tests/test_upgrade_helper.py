@@ -932,5 +932,124 @@ AppStream description
                 res = helper.execute_upgrade(target_revision=None, dry_run=True)
                 self.assertTrue(res.success)
 
+
+    def test_update_spec_version_content_source_path_segment(self):
+        """Verifies update_spec_version_content updates Source URL path segments without touching unrelated versions."""
+        from helpers.upgrade.base import update_spec_version_content
+
+        spec = """%define _sover -2_0-0
+%define _sonamever 2.0
+%define _sonamepkg 2_0
+
+Name:           gtk-vnc
+Version:        1.5.0
+Release:        0
+Summary:        A GTK widget for VNC clients
+License:        LGPL-2.1-only
+URL:            https://wiki.gnome.org/Projects/gtk-vnc
+Source0:        https://download.gnome.org/sources/gtk-vnc/1.5/%{name}-%{version}.tar.xz
+
+BuildRequires:  cyrus-sasl-devel
+BuildRequires:  libgcrypt-devel >= 1.5.0
+BuildRequires:  meson
+"""
+        # 1. Bump 1.5.0 -> 1.6.0
+        updated, changes = update_spec_version_content(spec, "1.6.0")
+        self.assertIn("Version:        1.6.0", updated)
+        self.assertIn("Source0:        https://download.gnome.org/sources/gtk-vnc/1.6/%{name}-%{version}.tar.xz", updated)
+        # Verify unrelated version requirements and macros are untouched
+        self.assertIn("BuildRequires:  libgcrypt-devel >= 1.5.0", updated)
+        self.assertIn("%define _sover -2_0-0", updated)
+        self.assertIn("%define _sonamever 2.0", updated)
+        self.assertIn("Source0 URL path segment: 1.5 ➔ 1.6", changes)
+
+        # 2. Bugfix bump 1.5.0 -> 1.5.1 (path segment remains 1.5)
+        updated_bugfix, changes_bugfix = update_spec_version_content(spec, "1.5.1")
+        self.assertIn("Version:        1.5.1", updated_bugfix)
+        self.assertIn("Source0:        https://download.gnome.org/sources/gtk-vnc/1.5/%{name}-%{version}.tar.xz", updated_bugfix)
+        self.assertEqual(changes_bugfix, ["Version: 1.5.0 ➔ 1.5.1"])
+
+    def test_update_spec_version_content_gnome40_major(self):
+        """Verifies GNOME 40+ major version path segments are updated correctly."""
+        from helpers.upgrade.base import update_spec_version_content
+
+        spec = """Name:           atomix
+Version:        44.0
+Release:        0
+Source0:        https://download.gnome.org/sources/atomix/44/%{name}-%{version}.tar.xz
+"""
+        updated, changes = update_spec_version_content(spec, "45.0")
+        self.assertIn("Version:        45.0", updated)
+        self.assertIn("Source0:        https://download.gnome.org/sources/atomix/45/%{name}-%{version}.tar.xz", updated)
+        self.assertIn("Source0 URL path segment: 44 ➔ 45", changes)
+
+    def test_update_spec_version_content_gnome3_to_40_transition(self):
+        """Verifies transition from GNOME 3.x (major.minor) to GNOME 40+ (major)."""
+        from helpers.upgrade.base import update_spec_version_content
+
+        spec = """Name:           devhelp
+Version:        3.38.1
+Release:        0
+Source:         https://download.gnome.org/sources/devhelp/3.38/%{name}-%{version}.tar.xz
+"""
+        updated, changes = update_spec_version_content(spec, "40.0")
+        self.assertIn("Version:        40.0", updated)
+        self.assertIn("Source:         https://download.gnome.org/sources/devhelp/40/%{name}-%{version}.tar.xz", updated)
+        self.assertIn("Source URL path segment: 3.38 ➔ 40", changes)
+
+    def test_update_spec_version_content_macros(self):
+        """Verifies macros referenced in Source lines (%define base_ver, %define _version) are updated."""
+        from helpers.upgrade.base import update_spec_version_content
+
+        spec = """%define base_ver 1.4
+Name:           NetworkManager-fortisslvpn
+Version:        1.4.0
+Release:        0
+Source0:        https://download.gnome.org/sources/%{name}/%{base_ver}/%{name}-%{version}.tar.xz
+"""
+        updated, changes = update_spec_version_content(spec, "1.6.0")
+        self.assertIn("%define base_ver 1.6", updated)
+        self.assertIn("Version:        1.6.0", updated)
+        self.assertIn("Macro %base_ver: 1.4 ➔ 1.6", changes)
+
+    def test_update_spec_version_content_multiple_sources(self):
+        """Verifies both Source0 and Source1 path segments are updated."""
+        from helpers.upgrade.base import update_spec_version_content
+
+        spec = """Name:           libgnome-games-support
+Version:        2.0.2
+Release:        0
+Source0:        https://download.gnome.org/sources/libgnome-games-support/2.0/%{name}-%{version}.tar.xz
+Source1:        https://download.gnome.org/sources/libgnome-games-support/2.0/%{name}-%{version}.sha256sum
+"""
+        updated, changes = update_spec_version_content(spec, "2.2.0")
+        self.assertIn("Source0:        https://download.gnome.org/sources/libgnome-games-support/2.2/%{name}-%{version}.tar.xz", updated)
+        self.assertIn("Source1:        https://download.gnome.org/sources/libgnome-games-support/2.2/%{name}-%{version}.sha256sum", updated)
+        self.assertIn("Source0 URL path segment: 2.0 ➔ 2.2", changes)
+        self.assertIn("Source1 URL path segment: 2.0 ➔ 2.2", changes)
+
+    def test_tarball_upgrade_gtk_vnc_source_path_update_dry_run(self):
+        """Verifies TarballUpgradeHelper dry-run reports Source0 URL path updates for gtk-vnc."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            spec_path = os.path.join(tmpdir, "gtk-vnc.spec")
+            with open(spec_path, "w", encoding="utf-8") as f:
+                f.write("""Name:           gtk-vnc
+Version:        1.5.0
+Release:        0
+Summary:        A GTK widget for VNC clients
+License:        LGPL-2.1-only
+Source0:        https://download.gnome.org/sources/gtk-vnc/1.5/%{name}-%{version}.tar.xz
+""")
+            old_tar = os.path.join(tmpdir, "gtk-vnc-1.5.0.tar.xz")
+            with open(old_tar, "wb") as f:
+                f.write(b"dummy archive")
+
+            helper = TarballUpgradeHelper(tmpdir)
+            logs = []
+            res = helper.execute_upgrade(target_revision="1.6.0", dry_run=True, on_log=logs.append)
+            self.assertTrue(res.success)
+            self.assertTrue(any("Would update gtk-vnc.spec Version: 1.5.0 ➔ 1.6.0" in l for l in logs))
+            self.assertTrue(any("Would update gtk-vnc.spec Source0 URL path segment: 1.5 ➔ 1.6" in l for l in logs))
+
 if __name__ == '__main__':
     unittest.main()

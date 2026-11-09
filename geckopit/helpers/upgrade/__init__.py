@@ -5,7 +5,7 @@ Provides registry, strategy dispatch, and changelog formatting for packaging pip
 """
 
 from typing import Optional, List, Type
-from .base import BaseUpgradeHelper, UpgradeResult
+from .base import BaseUpgradeHelper, UpgradeResult, update_spec_version_content
 from .obs_scm import ObsScmUpgradeHelper, get_service_mode
 from .tarball import TarballUpgradeHelper
 from .changelog import (
@@ -63,6 +63,7 @@ def get_upgrade_helper(package_dir: str, helper_name: Optional[str] = None) -> O
 __all__ = [
     "BaseUpgradeHelper",
     "UpgradeResult",
+    "update_spec_version_content",
     "ObsScmUpgradeHelper",
     "get_service_mode",
     "TarballUpgradeHelper",

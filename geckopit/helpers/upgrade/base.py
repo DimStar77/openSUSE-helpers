@@ -11,7 +11,7 @@ import shlex
 import subprocess
 import tempfile
 import urllib.parse
-from typing import Optional, Dict, Any, Callable, Set, List
+from typing import Optional, Dict, Any, Callable, Set, List, Tuple
 
 _rpm_devnull = None
 
@@ -24,6 +24,129 @@ def _silence_rpm_logging():
         rpm.setLogFile(_rpm_devnull)
     except Exception:
         pass
+
+
+def update_spec_version_content(
+    spec_content: str,
+    target_version: str,
+    current_version: Optional[str] = None
+) -> Tuple[str, List[str]]:
+    """
+    Updates the Version: declaration, any matching Source/Source<N> URL directory path segments,
+    and any version-related macros (%define / %global) in spec_content.
+    Returns (new_spec_content, list_of_change_descriptions).
+    """
+    if not current_version:
+        vm = re.search(r"^Version:\s*(\S+)", spec_content, re.MULTILINE | re.IGNORECASE)
+        if not vm:
+            return spec_content, []
+        current_version = vm.group(1).strip()
+
+    # Clean version strings (strip leading v, strip release/snapshot suffixes for component extraction)
+    curr_clean = re.sub(r"^v(?=\d)", "", current_version.strip())
+    targ_clean = re.sub(r"^v(?=\d)", "", target_version.strip())
+
+    curr_base = re.split(r"[+~^]", curr_clean)[0]
+    targ_base = re.split(r"[+~^]", targ_clean)[0]
+
+    curr_parts = curr_base.split(".")
+    curr_major = curr_parts[0] if curr_parts else ""
+    curr_minor = curr_parts[1] if len(curr_parts) > 1 else ""
+    curr_major_minor = f"{curr_major}.{curr_minor}" if curr_minor else ""
+
+    targ_parts = targ_base.split(".")
+    targ_major = targ_parts[0] if targ_parts else ""
+    targ_minor = targ_parts[1] if len(targ_parts) > 1 else ""
+    targ_major_minor = f"{targ_major}.{targ_minor}" if targ_minor else ""
+
+    changes: List[str] = []
+
+    # 1. Update Version: tag
+    def _repl_ver(m):
+        return f"{m.group(1)}{target_version}"
+
+    new_content, count = re.subn(
+        r"^(Version:\s*)\S+",
+        _repl_ver,
+        spec_content,
+        count=1,
+        flags=re.MULTILINE | re.IGNORECASE
+    )
+    if count:
+        changes.append(f"Version: {current_version} ➔ {target_version}")
+
+    lines = new_content.splitlines()
+    new_lines = []
+
+    # Identify macros referenced in Source lines
+    source_lines = [l for l in lines if re.match(r"^Source\d*:\s*", l, re.IGNORECASE)]
+    source_macros = set()
+    for sl in source_lines:
+        for m in re.finditer(r"%\{?([a-zA-Z0-9_]+)\}?", sl):
+            source_macros.add(m.group(1))
+
+    # Helper to determine target replacement for a version segment
+    def _get_target_dir_segment(seg: str) -> Optional[str]:
+        has_v = seg.startswith("v") and len(seg) > 1 and seg[1].isdigit()
+        raw_seg = seg[1:] if has_v else seg
+
+        if curr_major_minor and raw_seg == curr_major_minor:
+            # Check GNOME 40+ transition (e.g. 3.38 -> 40)
+            if targ_major.isdigit() and int(targ_major) >= 40 and (not curr_major.isdigit() or int(curr_major) < 40):
+                rep = targ_major
+            else:
+                rep = targ_major_minor
+            if rep and rep != raw_seg:
+                return f"v{rep}" if has_v else rep
+
+        if curr_major.isdigit() and int(curr_major) >= 40 and raw_seg == curr_major:
+            if targ_major and targ_major != raw_seg:
+                return f"v{targ_major}" if has_v else targ_major
+
+        return None
+
+    for line in lines:
+        # Check Source / Source<N> lines
+        sm = re.match(r"^(Source\d*:\s*)(\S+)(.*)$", line, re.IGNORECASE)
+        if sm:
+            tag, url, trailing = sm.group(1), sm.group(2), sm.group(3)
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme and parsed.netloc:
+                segs = parsed.path.split("/")
+                dir_segs = segs[:-1]
+                updated = False
+                new_dir_segs = list(dir_segs)
+                for idx, seg in enumerate(dir_segs):
+                    target_seg = _get_target_dir_segment(seg)
+                    if target_seg:
+                        new_dir_segs[idx] = target_seg
+                        updated = True
+                        tag_name = tag.split(":")[0].strip()
+                        changes.append(f"{tag_name} URL path segment: {seg} ➔ {target_seg}")
+                if updated:
+                    new_path = "/".join(new_dir_segs + [segs[-1]])
+                    new_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, parsed.fragment))
+                    line = f"{tag}{new_url}{trailing}"
+
+        # Check macro definitions (%define / %global)
+        dm = re.match(r"^(%(?:define|global)\s+([a-zA-Z0-9_]+)\s+)(\S+)(.*)$", line)
+        if dm:
+            prefix, var_name, val, trailing = dm.group(1), dm.group(2), dm.group(3), dm.group(4)
+            # Never touch ABI/soname macros
+            if not any(sub in var_name.lower() for sub in ("sover", "soname", "so_major", "somajor", "abi")):
+                if var_name in source_macros or var_name.lower() in ("base_ver", "basever", "base_version", "_version"):
+                    rep = _get_target_dir_segment(val)
+                    if rep:
+                        changes.append(f"Macro %{var_name}: {val} ➔ {rep}")
+                        line = f"{prefix}{rep}{trailing}"
+
+        new_lines.append(line)
+
+    final_content = "\n".join(new_lines)
+    if spec_content.endswith("\n"):
+        final_content += "\n"
+
+    return final_content, changes
 
 class UpgradeResult:
     """Encapsulates the outcome of a package upgrade operation."""
@@ -122,6 +245,16 @@ class BaseUpgradeHelper(abc.ABC):
             except OSError:
                 pass
         return False
+
+    @classmethod
+    def update_spec_version_content(
+        cls,
+        spec_content: str,
+        target_version: str,
+        current_version: Optional[str] = None
+    ) -> Tuple[str, List[str]]:
+        """Updates Version tag, matching Source URL directory path segments, and version macros."""
+        return update_spec_version_content(spec_content, target_version, current_version)
 
     @classmethod
     def get_command_line(cls, target_revision: Optional[str] = None) -> str:

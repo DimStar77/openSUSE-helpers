@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 import tempfile
 from typing import Optional, Callable, Dict, Tuple, List
 
-from .base import BaseUpgradeHelper, UpgradeResult
+from .base import BaseUpgradeHelper, UpgradeResult, update_spec_version_content
 from .changelog import (
     CHANGELOG_WRAP_WIDTH,
     CHANGELOG_CANDIDATES,
@@ -719,18 +719,13 @@ class ObsScmUpgradeHelper(BaseUpgradeHelper):
                 try:
                     with open(spec_file, "r", encoding="utf-8") as f:
                         content = f.read()
-                    new_content = re.sub(
-                        r'^(Version:\s*)\S+',
-                        rf'\g<1>{new_version}',
-                        content,
-                        flags=re.MULTILINE,
-                        count=1
-                    )
+                    new_content, changes = update_spec_version_content(content, new_version)
                     if new_content != content:
                         with open(spec_file, "w", encoding="utf-8") as f:
                             f.write(new_content)
                         if on_log:
-                            on_log(f"Updated 'Version:' in {sf} to {new_version}")
+                            for ch in changes:
+                                on_log(f"Updated {sf} {ch}")
                         return sf
                 except Exception:
                     pass

@@ -16,7 +16,7 @@ import tempfile
 import tarfile
 from typing import Optional, Dict, List, Tuple, Callable
 
-from .base import BaseUpgradeHelper, UpgradeResult
+from .base import BaseUpgradeHelper, UpgradeResult, update_spec_version_content
 from .changelog import (
     format_changelog_entry,
     remove_patch_from_spec,
@@ -433,13 +433,11 @@ class TarballUpgradeHelper(BaseUpgradeHelper):
         # Extract referenced files before version bump
         old_referenced = self.get_referenced_files(spec_path=spec_file)
 
-        # Calculate new spec content with bumped Version
-        new_spec_content = re.sub(
-            r"^(Version:\s*)\S+",
-            r"\g<1>" + target_version,
+        # Calculate new spec content with bumped Version and updated Source URLs / macros
+        new_spec_content, spec_changes = update_spec_version_content(
             original_spec_content,
-            count=1,
-            flags=re.MULTILINE | re.IGNORECASE
+            target_version,
+            current_version
         )
 
         new_referenced = self.get_referenced_files(spec_content=new_spec_content)
@@ -450,7 +448,8 @@ class TarballUpgradeHelper(BaseUpgradeHelper):
                 obsolete_files.add(old_name)
 
         if dry_run:
-            log(f"[DRY-RUN] Would update Version in {spec_basename}: {current_version} ➔ {target_version}")
+            for ch in spec_changes:
+                log(f"[DRY-RUN] Would update {spec_basename} {ch}")
             log(f"[DRY-RUN] Would run 'osc service mr download_files' to retrieve new source archive")
             candidate_removals = []
             for f in sorted(obsolete_files):
@@ -466,10 +465,11 @@ class TarballUpgradeHelper(BaseUpgradeHelper):
                 removed_files=candidate_removals
             )
 
-        # 1. Bump Version in .spec
+        # 1. Bump Version and Source URLs in .spec
         with open(spec_file, "w", encoding="utf-8") as f:
             f.write(new_spec_content)
-        log(f"Updated {spec_basename} Version: {current_version} ➔ {target_version}")
+        for ch in spec_changes:
+            log(f"Updated {spec_basename} {ch}")
 
         disk_new_referenced = self.get_referenced_files(spec_path=spec_file)
         if disk_new_referenced:
