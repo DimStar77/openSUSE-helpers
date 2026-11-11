@@ -317,10 +317,11 @@ class TarballUpgradeHelper(BaseUpgradeHelper):
                     root_prefix = None
                     extract_kwargs = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
                     for member in tf.getmembers():
-                        parts = member.name.split("/", 1)
+                        clean_name = re.sub(r"^\.?/+", "", member.name)
+                        parts = clean_name.split("/", 1)
                         rel_path = parts[1] if len(parts) > 1 else parts[0]
-                        if rel_path in target_files:
-                            if root_prefix is None and len(parts) > 1:
+                        if rel_path in target_files or clean_name in target_files or member.name in target_files:
+                            if root_prefix is None and len(parts) > 1 and rel_path in target_files:
                                 root_prefix = parts[0]
                             tf.extract(member, path=extract_dir, **extract_kwargs)
 

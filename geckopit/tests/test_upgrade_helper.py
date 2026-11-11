@@ -748,6 +748,48 @@ Test
             self.assertNotIn("fix.patch", spec_after)
             self.assertIn("unmerged.patch", spec_after)
 
+    def test_tarball_audit_and_drop_merged_patches_dot_slash_prefix(self):
+        """Tests that tarballs with leading "./" paths (e.g. meson dist in AppStream) properly audit and drop patches."""
+        import tarfile, io
+        with tempfile.TemporaryDirectory() as tmpdir:
+            spec_path = os.path.join(tmpdir, "AppStream.spec")
+            with open(spec_path, "w") as f:
+                f.write("""Name:           AppStream
+Version:        1.2.2
+Release:        0
+Summary:        AppStream
+License:        LGPL-2.1-or-later
+Source0:        AppStream-%{version}.tar.xz
+Patch0:         0001-bundle-Add-back-support-for-Limba.patch
+%description
+AppStream
+""")
+            patch_path = os.path.join(tmpdir, "0001-bundle-Add-back-support-for-Limba.patch")
+            with open(patch_path, "w") as f:
+                f.write("""--- a/qt/bundle.cpp
++++ b/qt/bundle.cpp
+@@ -1,3 +1,3 @@
+ int main() {
+-    return 0;
++    return 1;
+ }
+""")
+            new_tar = os.path.join(tmpdir, "AppStream-1.2.3.tar.xz")
+            with tarfile.open(new_tar, "w:xz") as tf:
+                data = b"int main() {\n    return 1;\n}\n"
+                # Archive packed with leading "./" like meson dist
+                ti = tarfile.TarInfo("./AppStream-1.2.3/qt/bundle.cpp")
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+
+            helper = TarballUpgradeHelper(tmpdir)
+            logs = []
+            dropped = helper.audit_and_drop_merged_patches(new_tar, on_log=logs.append)
+            self.assertEqual(dropped, ["0001-bundle-Add-back-support-for-Limba.patch"])
+            self.assertFalse(os.path.exists(patch_path))
+            with open(spec_path, "r") as f:
+                self.assertNotIn("0001-bundle-Add-back-support-for-Limba.patch", f.read())
+
     def test_tarball_diff_meson_options_json(self):
         import tarfile, io
         with tempfile.TemporaryDirectory() as tmpdir:

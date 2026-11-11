@@ -4,6 +4,7 @@ import sys
 import unittest
 import tempfile
 import tarfile
+import io
 import subprocess
 
 import os
@@ -181,6 +182,37 @@ Patch1: patch1.patch
 
             selected_archive = find_primary_source_archive(tmpdir)
             self.assertEqual(selected_archive, primary_tar)
+
+            res = check_patches_sequential(tmpdir)
+            self.assertTrue(res["success"])
+            self.assertEqual(res["applied"], ["patch1.patch"])
+
+    def test_check_patches_dot_slash_prefix(self):
+        """Tests that archives with leading "./" paths (e.g. meson dist in AppStream) extract and verify patches cleanly."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            primary_tar = os.path.join(tmpdir, "testpkg-1.0.tar.xz")
+            with tarfile.open(primary_tar, "w:xz") as tf:
+                data = b"upstream content\n"
+                ti = tarfile.TarInfo("./testpkg-1.0/src/file.txt")
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+
+            p_content = """--- a/src/file.txt
++++ b/src/file.txt
+@@ -1,1 +1,2 @@
+ upstream content
++downstream patch
+"""
+            with open(os.path.join(tmpdir, "patch1.patch"), "w") as f:
+                f.write(p_content)
+
+            spec_path = os.path.join(tmpdir, "testpkg.spec")
+            with open(spec_path, "w") as f:
+                f.write("""Name: testpkg
+Version: 1.0
+Source0: %{name}-%{version}.tar.xz
+Patch1: patch1.patch
+""")
 
             res = check_patches_sequential(tmpdir)
             self.assertTrue(res["success"])

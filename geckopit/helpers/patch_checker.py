@@ -478,10 +478,12 @@ def check_patches_sequential(
             try:
                 with tarfile.open(archive_path, mode="r:*") as tf:
                     for member in tf.getmembers():
-                        parts = member.name.split("/", 1)
+                        clean_name = re.sub(r"^\.?/+", "", member.name)
+                        parts = clean_name.split("/", 1)
                         rel_path = parts[1] if len(parts) > 1 else parts[0]
-                        if rel_path in all_target_files or member.name in all_target_files:
-                            dest = os.path.join(tmpdir, rel_path)
+                        if rel_path in all_target_files or clean_name in all_target_files or member.name in all_target_files:
+                            target_rel = rel_path if rel_path in all_target_files else (clean_name if clean_name in all_target_files else member.name)
+                            dest = os.path.join(tmpdir, target_rel)
                             os.makedirs(os.path.dirname(dest), exist_ok=True)
                             with open(dest, "wb") as out_f:
                                 src_f = tf.extractfile(member)
@@ -533,13 +535,14 @@ def check_patches_sequential(
                                 for member in stf.getmembers():
                                     if not member.isfile():
                                         continue
-                                    m_parts = member.name.split("/", 1)
+                                    clean_m = re.sub(r"^\.?/+", "", member.name)
+                                    m_parts = clean_m.split("/", 1)
                                     m_rel = m_parts[1] if len(m_parts) > 1 else m_parts[0]
                                     m_base = os.path.basename(member.name)
 
                                     for target in list(missing_targets):
                                         t_base = os.path.basename(target)
-                                        if m_rel == target or target.endswith(m_rel) or (m_base == t_base and len(m_base) > 3):
+                                        if m_rel == target or clean_m == target or target.endswith(m_rel) or (m_base == t_base and len(m_base) > 3):
                                             dest = os.path.join(tmpdir, target)
                                             if not os.path.exists(dest):
                                                 os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -1036,10 +1039,12 @@ def rebase_patch_cli(
 
             with tarfile.open(archive_path, mode="r:*") as tf:
                 for member in tf.getmembers():
-                    parts = member.name.split("/", 1)
+                    clean_name = re.sub(r"^\.?/+", "", member.name)
+                    parts = clean_name.split("/", 1)
                     rel_path = parts[1] if len(parts) > 1 else parts[0]
-                    if rel_path in all_target_files or member.name in all_target_files:
-                        dest = os.path.join(tmpdir, rel_path)
+                    if rel_path in all_target_files or clean_name in all_target_files or member.name in all_target_files:
+                        target_rel = rel_path if rel_path in all_target_files else (clean_name if clean_name in all_target_files else member.name)
+                        dest = os.path.join(tmpdir, target_rel)
                         os.makedirs(os.path.dirname(dest), exist_ok=True)
                         with open(dest, "wb") as out_f:
                             f = tf.extractfile(member)
@@ -1064,12 +1069,13 @@ def rebase_patch_cli(
                             with tarfile.open(sec_path, mode="r:*") as stf:
                                 for member in stf.getmembers():
                                     if not member.isfile(): continue
-                                    m_parts = member.name.split("/", 1)
+                                    clean_m = re.sub(r"^\.?/+", "", member.name)
+                                    m_parts = clean_m.split("/", 1)
                                     m_rel = m_parts[1] if len(m_parts) > 1 else m_parts[0]
                                     m_base = os.path.basename(member.name)
                                     for target in list(missing_targets):
                                         t_base = os.path.basename(target)
-                                        if m_rel == target or target.endswith(m_rel) or (m_base == t_base and len(m_base) > 3):
+                                        if m_rel == target or clean_m == target or target.endswith(m_rel) or (m_base == t_base and len(m_base) > 3):
                                             dest = os.path.join(tmpdir, target)
                                             if not os.path.exists(dest):
                                                 os.makedirs(os.path.dirname(dest), exist_ok=True)
