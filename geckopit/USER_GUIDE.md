@@ -229,6 +229,19 @@ geckopit-cli --setup
 See 'geckopit-cli --help' for available options.
 ```
 
+### 🐚 Intelligent Bash Autocompletion
+
+`geckopit-cli` comes with full, context-aware Bash completion (installed and symlinked to `~/.local/share/bash-completion/completions/geckopit-cli` by `install.sh`):
+
+* **100% Flag Coverage**: Autocompletes all 72 flags across `geckopit`, `geckopit-cli`, `geckopit-upgrade`, and `git-vc`.
+* **Dynamic Target Completion**:
+  * **Release Streams** (`--stream`): Suggests `factory`, `leap-16.1`, `leap-16.0`.
+  * **Target Branches** (`-b`, `--branch`): Suggests `factory`, `next`, `stable`, `unstable`.
+  * **Patch Files** (`--rebase-patch`): Autocompletes `*.patch` files from the current directory or target package.
+  * **Package Names** (`--fork`, `--prune`, `--submit`, `--package`): Dynamically resolves package checkouts from the active workspace, `scratch_dir`, and local cache.
+  * **Workspace Profiles** (`-p`, `--profile`): Autocompletes configured profiles from `~/.config/geckopit.json`.
+* **Script Export**: Print or reload the active completion script at any time using `geckopit-cli --bash-completion`.
+
 ---
 
 ## ⚙️ 3. Upgrading a Package to a New Upstream Release
@@ -328,6 +341,7 @@ When a patch fails due to upstream refactoring or shifted context, running `quil
 
 * **Sequential Dependency Chaining**: Unlike isolated file checks, patches are applied sequentially (`Patch0` ➔ `Patch1` ➔ `Patch2`), allowing dependent patches to chain on top of earlier modifications.
 * **Halt at First Failure**: Like quilt, the engine immediately halts at the first failing openSUSE patch to prevent misleading cascade failures.
+* **Archive Member Normalization**: Upstream source archives (including those created with leading `./` member prefixes, such as `meson dist` in AppStream) are automatically normalized during selective member extraction, ensuring seamless reverse-apply patch auditing, auto-dropping of merged patches, and sequential patch verification across all directory layouts.
 * **Multi-Archive & Subproject Resolution**: Resolves primary source archives strictly from `.spec` declarations (`Source0` / `Source`) and macro expansions rather than filesystem timestamps. If downstream patches target files inside subprojects or vendor tarballs (e.g. `subprojects/gvc` in `gnome-shell`), matching members from declared secondary archives (`Source1`, `Source2`) are automatically unpacked into target directories before testing patches.
 * **SLE-Only Patch Intelligence & Quiet Summary**: Failure modes are differentiated into genuine code conflicts (`conflict`) vs missing auxiliary files (`missing_file`). Distro-specific SLE patches (`Patch1000+`, `%if !0%{?is_opensuse}`, `%if 0%{?sle_version}`) are evaluated quietly in a compact summary line without halting the main pre-flight check or blocking openSUSE upgrades:
   ```text

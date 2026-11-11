@@ -473,6 +473,18 @@ geckopit-cli --setup
 <pre><code class="language-text">[Error] Unrecognized option '--comit'. Did you mean '--commit'?
 See 'geckopit-cli --help' for available options.
 </code></pre>
+<h3 id="intelligent-bash-autocompletion">🐚 Intelligent Bash Autocompletion</h3>
+<p><code>geckopit-cli</code> comes with full, context-aware Bash completion (installed and symlinked to <code>~/.local/share/bash-completion/completions/geckopit-cli</code> by <code>install.sh</code>):</p>
+<ul>
+<li><strong>100% Flag Coverage</strong>: Autocompletes all 72 flags across <code>geckopit</code>, <code>geckopit-cli</code>, <code>geckopit-upgrade</code>, and <code>git-vc</code>.</li>
+<li><strong>Dynamic Target Completion</strong>:</li>
+<li><strong>Release Streams</strong> (<code>--stream</code>): Suggests <code>factory</code>, <code>leap-16.1</code>, <code>leap-16.0</code>.</li>
+<li><strong>Target Branches</strong> (<code>-b</code>, <code>--branch</code>): Suggests <code>factory</code>, <code>next</code>, <code>stable</code>, <code>unstable</code>.</li>
+<li><strong>Patch Files</strong> (<code>--rebase-patch</code>): Autocompletes <code>*.patch</code> files from the current directory or target package.</li>
+<li><strong>Package Names</strong> (<code>--fork</code>, <code>--prune</code>, <code>--submit</code>, <code>--package</code>): Dynamically resolves package checkouts from the active workspace, <code>scratch_dir</code>, and local cache.</li>
+<li><strong>Workspace Profiles</strong> (<code>-p</code>, <code>--profile</code>): Autocompletes configured profiles from <code>~/.config/geckopit.json</code>.</li>
+<li><strong>Script Export</strong>: Print or reload the active completion script at any time using <code>geckopit-cli --bash-completion</code>.</li>
+</ul>
 <hr />
 <h2 id="3-upgrading-a-package-to-a-new-upstream-release">⚙️ 3. Upgrading a Package to a New Upstream Release</h2>
 <p>When an upstream project releases a new version, Geckopit automates the entire upgrade:
@@ -554,6 +566,7 @@ geckopit-cli --rebase-patch --shell
 <ul>
 <li><strong>Sequential Dependency Chaining</strong>: Unlike isolated file checks, patches are applied sequentially (<code>Patch0</code> ➔ <code>Patch1</code> ➔ <code>Patch2</code>), allowing dependent patches to chain on top of earlier modifications.</li>
 <li><strong>Halt at First Failure</strong>: Like quilt, the engine immediately halts at the first failing openSUSE patch to prevent misleading cascade failures.</li>
+<li><strong>Archive Member Normalization</strong>: Upstream source archives (including those created with leading <code>./</code> member prefixes, such as <code>meson dist</code> in AppStream) are automatically normalized during selective member extraction, ensuring seamless reverse-apply patch auditing, auto-dropping of merged patches, and sequential patch verification across all directory layouts.</li>
 <li><strong>Multi-Archive &amp; Subproject Resolution</strong>: Resolves primary source archives strictly from <code>.spec</code> declarations (<code>Source0</code> / <code>Source</code>) and macro expansions rather than filesystem timestamps. If downstream patches target files inside subprojects or vendor tarballs (e.g. <code>subprojects/gvc</code> in <code>gnome-shell</code>), matching members from declared secondary archives (<code>Source1</code>, <code>Source2</code>) are automatically unpacked into target directories before testing patches.</li>
 <li>
 <p><strong>SLE-Only Patch Intelligence &amp; Quiet Summary</strong>: Failure modes are differentiated into genuine code conflicts (<code>conflict</code>) vs missing auxiliary files (<code>missing_file</code>). Distro-specific SLE patches (<code>Patch1000+</code>, <code>%if !0%{?is_opensuse}</code>, <code>%if 0%{?sle_version}</code>) are evaluated quietly in a compact summary line without halting the main pre-flight check or blocking openSUSE upgrades:

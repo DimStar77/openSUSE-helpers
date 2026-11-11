@@ -54,6 +54,8 @@ cd ~/Documents/git-rw/openSUSE-helpers/geckopit
 2.  **Automated Zypper Prompt**: If any packages are missing, it prompts you to install them with a single `sudo zypper in -y` command.
 3.  **CLI Command Symlinks**: Creates clean symlinks in `~/.local/bin` for `geckopit`, `geckopit-cli`, and `geckopit-upgrade` (and verifies `~/.local/bin` is in your `$PATH`).
 4.  **Wayland Desktop Launcher & Icon**: Copies `org.opensuse.geckopit.desktop` into `~/.local/share/applications/` and the HD vector SVG icon into `~/.local/share/icons/hicolor/scalable/apps/`, refreshing application and icon databases.
+5.  **Direct Git Merge Drivers**: Registers automated packaging Git merge drivers (`merge-changes` and `spec-merge`) in `~/.gitconfig` and sets up `~/.config/git/attributes`.
+6.  **Bash Autocompletion Symlink**: Idempotently installs and symlinks `~/.local/share/bash-completion/completions/geckopit-cli` to `completion/geckopit.bash`, ensuring live Git updates to options and dynamic completions are immediately active in maintainer shells.
 
 ---
 
