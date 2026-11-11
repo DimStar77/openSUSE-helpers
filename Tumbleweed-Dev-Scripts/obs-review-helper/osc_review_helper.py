@@ -16,6 +16,7 @@ Usage:
 
 import argparse
 import difflib
+import os
 import re
 import sys
 from typing import Dict, List, Optional, Tuple, Any
@@ -279,9 +280,21 @@ def run_automated_checks(diff_str: str) -> Dict[str, List[str]]:
         elif filename.endswith('.changes'):
             changes_added_text += "\n".join(diff_data['added'])
 
+    def patch_mentioned(patch_ref: str, text: str) -> bool:
+        if patch_ref in text:
+            return True
+        # Handle URL#/name.patch or path/to/name.patch
+        target = patch_ref
+        if '#/' in target:
+            target = target.split('#/')[-1]
+        elif '#' in target:
+            target = target.split('#')[-1]
+        base_name = os.path.basename(target.strip())
+        return base_name in text
+
     # Check if added patches are mentioned in the changes file
     for patch_name in added_patches:
-        if patch_name not in changes_added_text:
+        if not patch_mentioned(patch_name, changes_added_text):
             if 'global' not in all_warnings:
                 all_warnings['global'] = []
             all_warnings['global'].append(
@@ -295,7 +308,7 @@ def run_automated_checks(diff_str: str) -> Dict[str, List[str]]:
     for patch_name in dropped_patches:
         if patch_name in added_patches:
             continue  # ignore renames/rebases in the same submit request
-        if patch_name not in changes_added_text:
+        if not patch_mentioned(patch_name, changes_added_text):
             if 'global' not in all_warnings:
                 all_warnings['global'] = []
             all_warnings['global'].append(
