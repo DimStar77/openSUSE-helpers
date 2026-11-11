@@ -60,11 +60,29 @@ if os.path.isfile(conf_file):
             if p and os.path.isdir(p):
                 for s in glob.glob(os.path.join(p, '*/*.spec')):
                     pkgs.add(os.path.basename(os.path.dirname(s)))
+        scratch = d.get('scratch_dir')
+        if scratch:
+            scratch = os.path.expanduser(scratch)
+            if os.path.isdir(scratch):
+                for s in glob.glob(os.path.join(scratch, '*/*.spec')):
+                    pkgs.add(os.path.basename(os.path.dirname(s)))
     except Exception:
         pass
 
 print(' '.join(sorted(pkgs)))
 " 2>/dev/null
+}
+
+_geckopit_get_patches() {
+    local cur_pkg="$1"
+    python3 -c "
+import glob, os, sys
+
+pkg = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else '.'
+search_dir = pkg if os.path.isdir(pkg) else '.'
+patches = [os.path.basename(p) for p in glob.glob(os.path.join(search_dir, '*.patch'))]
+print(' '.join(sorted(patches)))
+" "$cur_pkg" 2>/dev/null
 }
 
 _geckopit_get_upgrade_targets() {
@@ -165,8 +183,9 @@ _geckopit_completion() {
         prev="${COMP_WORDS[COMP_CWORD-1]}"
     fi
 
-    local options="--ignore --unignore --list-ignored --check-patches --verbose --sle --rebase-patch --shell --list-prs --merge-pr --squash --no-commit --upgrade -u --commit -c --no-edit --no-service --audit-deps -d --fix-deps --sync -s --fetch --force -f --jobs -j --version -v --branch -b --profile -p --package --not-in-pool --include-not-in-pool --check-pool --submit --pending-sr --pending-requests --outdated --supersede --message -m --all -a --yes -y --guide --docs --check-setup --setup --dry-run -n --help -h --bash-completion"
+    local options="--all -a --audit-deps -d --bash-completion --branch -b --branch-package --branch-pkg --check-patches --check-pool --check-setup --commit -c --dest-dir --docs --dry-run -n --fetch --fix-deps --force -f --fork --forward --guide --help -h --ignore --include-not-in-pool --jobs -j --list-ignored --list-prs --merge-pr --message -m --no-build --no-commit --no-edit --no-pool --no-pr --no-service --not-in-pool --outdated --package --pending-requests --pending-sr --pr -p --profile --prune --rebase-patch --setup --shell --sle --squash --stream --submit --supersede --sync -s --target-project -t --todo --unignore --upgrade -u --verbose --version -v --yes -y"
     local branches="factory next stable unstable"
+    local streams="factory leap-16.1 leap-16.0"
 
     case "$prev" in
         --merge-pr)
@@ -185,6 +204,10 @@ _geckopit_completion() {
             COMPREPLY=( $(compgen -W "$branches" -- "$cur") )
             return 0
             ;;
+        --stream)
+            COMPREPLY=( $(compgen -W "$streams" -- "$cur") )
+            return 0
+            ;;
         -j|--jobs)
             COMPREPLY=( $(compgen -W "4 8 16 32" -- "$cur") )
             return 0
@@ -194,9 +217,25 @@ _geckopit_completion() {
             COMPREPLY=( $(compgen -W "$profiles" -- "$cur") )
             return 0
             ;;
-        --package)
+        --package|--fork|--branch-pkg|--branch-package|--prune|--submit)
             local packages=$(_geckopit_get_packages)
             COMPREPLY=( $(compgen -W "$packages" -- "$cur") )
+            return 0
+            ;;
+        --dest-dir)
+            COMPREPLY=( $(compgen -d -- "$cur") )
+            return 0
+            ;;
+        --rebase-patch)
+            local cand_pkg=""
+            for w in "${COMP_WORDS[@]}"; do
+                if [[ "$w" != -* && "$w" != "geckopit"* && "$w" != "$cur" ]]; then
+                    cand_pkg="$w"
+                    break
+                fi
+            done
+            local patches=$(_geckopit_get_patches "$cand_pkg")
+            COMPREPLY=( $(compgen -W "$patches" -- "$cur") )
             return 0
             ;;
         -u|--upgrade)
@@ -250,3 +289,4 @@ _geckopit_completion() {
 complete -F _geckopit_completion geckopit-cli
 complete -F _geckopit_completion geckopit
 complete -F _geckopit_completion geckopit-upgrade
+complete -F _geckopit_completion git-vc

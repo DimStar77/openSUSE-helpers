@@ -181,7 +181,7 @@ fi
 info "Installing bash completion..."
 COMPLETION_DIR="$HOME/.local/share/bash-completion/completions"
 mkdir -p "$COMPLETION_DIR"
-cp "${SCRIPT_DIR}/completion/geckopit.bash" "$COMPLETION_DIR/geckopit-cli"
+ln -sf "${SCRIPT_DIR}/completion/geckopit.bash" "$COMPLETION_DIR/geckopit-cli"
 ln -sf "$COMPLETION_DIR/geckopit-cli" "$COMPLETION_DIR/geckopit"
 ln -sf "$COMPLETION_DIR/geckopit-cli" "$COMPLETION_DIR/geckopit-upgrade"
 ln -sf "$COMPLETION_DIR/geckopit-cli" "$COMPLETION_DIR/git-vc"
