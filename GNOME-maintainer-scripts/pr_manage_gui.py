@@ -1103,29 +1103,46 @@ class StagingGuiWindow(Adw.ApplicationWindow):
     def on_add_single_package(self, package_name: str):
         if not self.selected_group:
             return
-        res = self.service.add_package_to_group(self.selected_group.pr_id, package_name)
-        self.show_operation_result(res)
-        if res.success:
-            self.refresh_data()
+        target_pr_id = self.selected_group.pr_id
+        self.show_toast(f"Adding '{package_name}' to group #{target_pr_id}...")
+
+        def worker():
+            res = self.service.add_package_to_group(target_pr_id, package_name)
+            def on_done():
+                self.show_operation_result(res)
+                if res.success:
+                    self.refresh_data()
+            GLib.idle_add(on_done)
+
+        self.executor.submit(worker)
 
     def on_add_marked_clicked(self, btn):
         if not self.selected_group or not self.selected_ungrouped_marked:
             return
         id_map = {u.pr_id: (u.host_package or u.title.replace("Forwarded PRs: ", "").strip()) for u in self.ungrouped}
         pkgs = [id_map[uid] for uid in self.selected_ungrouped_marked if uid in id_map]
-        res = self.service.add_packages_to_group(self.selected_group.pr_id, pkgs)
-        self.show_operation_result(res)
+        target_pr_id = self.selected_group.pr_id
         self.selected_ungrouped_marked.clear()
-        if res.success:
-            self.refresh_data()
+        self.show_toast(f"Adding {len(pkgs)} package(s) to group #{target_pr_id}...")
+
+        def worker():
+            res = self.service.add_packages_to_group(target_pr_id, pkgs)
+            def on_done():
+                self.show_operation_result(res)
+                if res.success:
+                    self.refresh_data()
+            GLib.idle_add(on_done)
+
+        self.executor.submit(worker)
 
     def on_remove_single_member(self, package_name: str):
         if not self.selected_group:
             return
+        target_pr_id = self.selected_group.pr_id
         dialog = Adw.MessageDialog(
             transient_for=self,
             heading=f"Remove {package_name}?",
-            body=f"Remove '{package_name}' from group #{self.selected_group.pr_id}? This will reopen its original forwarded pull request."
+            body=f"Remove '{package_name}' from group #{target_pr_id}? This will reopen its original forwarded pull request."
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("remove", "Remove")
@@ -1133,10 +1150,15 @@ class StagingGuiWindow(Adw.ApplicationWindow):
 
         def on_response(d, resp):
             if resp == "remove":
-                res = self.service.remove_package_from_group(self.selected_group.pr_id, package_name)
-                self.show_operation_result(res)
-                if res.success:
-                    self.refresh_data()
+                self.show_toast(f"Removing '{package_name}' from group #{target_pr_id}...")
+                def worker():
+                    res = self.service.remove_package_from_group(target_pr_id, package_name)
+                    def on_done():
+                        self.show_operation_result(res)
+                        if res.success:
+                            self.refresh_data()
+                    GLib.idle_add(on_done)
+                self.executor.submit(worker)
 
         dialog.connect("response", on_response)
         dialog.present()
@@ -1146,10 +1168,11 @@ class StagingGuiWindow(Adw.ApplicationWindow):
             return
         pkgs = list(self.selected_members_marked)
         sample = ", ".join(pkgs[:3]) + (f" and {len(pkgs) - 3} more" if len(pkgs) > 3 else "")
+        target_pr_id = self.selected_group.pr_id
         dialog = Adw.MessageDialog(
             transient_for=self,
             heading=f"Remove {len(pkgs)} package(s)?",
-            body=f"Remove {len(pkgs)} marked package(s) ({sample}) from group #{self.selected_group.pr_id}? Their original forwarded pull requests will be reopened."
+            body=f"Remove {len(pkgs)} marked package(s) ({sample}) from group #{target_pr_id}? Their original forwarded pull requests will be reopened."
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("remove", f"Remove ({len(pkgs)})")
@@ -1157,11 +1180,16 @@ class StagingGuiWindow(Adw.ApplicationWindow):
 
         def on_response(d, resp):
             if resp == "remove":
-                res = self.service.remove_packages_from_group(self.selected_group.pr_id, pkgs)
-                self.show_operation_result(res)
                 self.selected_members_marked.clear()
-                if res.success:
-                    self.refresh_data()
+                self.show_toast(f"Removing {len(pkgs)} package(s) from group #{target_pr_id}...")
+                def worker():
+                    res = self.service.remove_packages_from_group(target_pr_id, pkgs)
+                    def on_done():
+                        self.show_operation_result(res)
+                        if res.success:
+                            self.refresh_data()
+                    GLib.idle_add(on_done)
+                self.executor.submit(worker)
 
         dialog.connect("response", on_response)
         dialog.present()
@@ -1231,11 +1259,16 @@ class StagingGuiWindow(Adw.ApplicationWindow):
                 target_idx = drop.get_selected()
                 target_g = marked_groups[target_idx]
                 sources = [g.pr_id for g in marked_groups if g.pr_id != target_g.pr_id]
-                res = self.service.combine_multiple_groups(target_g.pr_id, sources)
-                self.show_operation_result(res)
+                self.show_toast(f"Combining {len(sources)} groups into #{target_g.pr_id}...")
                 self.clear_groups_marked()
-                if res.success:
-                    self.refresh_data()
+                def worker():
+                    res = self.service.combine_multiple_groups(target_g.pr_id, sources)
+                    def on_done():
+                        self.show_operation_result(res)
+                        if res.success:
+                            self.refresh_data()
+                    GLib.idle_add(on_done)
+                self.executor.submit(worker)
 
         dialog.connect("response", on_response)
         dialog.present()
@@ -1243,12 +1276,13 @@ class StagingGuiWindow(Adw.ApplicationWindow):
     def on_rename_clicked(self, btn):
         if not self.selected_group:
             return
+        target_group = self.selected_group
         dialog = Adw.MessageDialog(
             transient_for=self,
             heading="Rename Group Title",
-            body=f"Enter new title for PR #{self.selected_group.pr_id}:"
+            body=f"Enter new title for PR #{target_group.pr_id}:"
         )
-        entry = Gtk.Entry(text=self.selected_group.title)
+        entry = Gtk.Entry(text=target_group.title)
         dialog.set_extra_child(entry)
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("rename", "Rename")
@@ -1258,11 +1292,16 @@ class StagingGuiWindow(Adw.ApplicationWindow):
             if resp == "rename":
                 new_t = entry.get_text().strip()
                 if new_t:
-                    res = self.service.rename_group(self.selected_group.pr_id, new_t)
-                    self.show_operation_result(res)
-                    if res.success:
-                        self.selected_group.title = new_t
-                        self.select_group(self.selected_group)
+                    self.show_toast(f"Renaming group #{target_group.pr_id}...")
+                    def worker():
+                        res = self.service.rename_group(target_group.pr_id, new_t)
+                        def on_done():
+                            self.show_operation_result(res)
+                            if res.success:
+                                target_group.title = new_t
+                                self.select_group(target_group)
+                        GLib.idle_add(on_done)
+                    self.executor.submit(worker)
 
         dialog.connect("response", on_response)
         dialog.present()
@@ -1279,40 +1318,79 @@ class StagingGuiWindow(Adw.ApplicationWindow):
             self.show_toast(f"❌ Blocked: Marked PR(s) {', '.join(conflicted)} have Git merge conflicts!")
             return
 
-        failed_prs = []
-        for g in marked_groups:
-            obs = self.service.get_obs_build_status(g.pr_id, g.branch)
-            if obs.get("status") == "failed":
-                fpkgs = ", ".join(obs.get("failed_pkgs", [])[:3])
-                failed_prs.append(f"#{g.pr_id} ({fpkgs})")
+        def present_batch_dialog():
+            btn.set_sensitive(not self.service.client.is_read_only)
+            failed_prs = []
+            for g in marked_groups:
+                obs = self.obs_status_cache.get(g.pr_id, {})
+                if obs.get("status") == "failed":
+                    fpkgs = ", ".join(obs.get("failed_pkgs", [])[:3])
+                    failed_prs.append(f"#{g.pr_id} ({fpkgs})")
 
-        warn_txt = ""
-        if failed_prs:
-            fail_str = ", ".join(failed_prs)
-            warn_txt = f"\n\n⚠️ WARNING: OBS staging builds are FAILING on: {fail_str}!"
+            warn_txt = ""
+            if failed_prs:
+                fail_str = ", ".join(failed_prs)
+                warn_txt = f"\n\n⚠️ WARNING: OBS staging builds are FAILING on: {fail_str}!"
 
-        ids_str = ", ".join(f"#{g.pr_id}" for g in marked_groups)
-        dialog = Adw.MessageDialog(
-            transient_for=self,
-            heading="Batch Signal Staging Merge Approval",
-            body=f"Submit 'merge ok' for {len(marked_groups)} marked staging PR(s) ({ids_str})?{warn_txt}"
-        )
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("merge", f"Submit 'merge ok' ({len(marked_groups)})")
-        dialog.set_response_appearance("merge", Adw.ResponseAppearance.SUGGESTED)
+            ids_str = ", ".join(f"#{g.pr_id}" for g in marked_groups)
+            dialog = Adw.MessageDialog(
+                transient_for=self,
+                heading="Batch Signal Staging Merge Approval",
+                body=f"Submit 'merge ok' for {len(marked_groups)} marked staging PR(s) ({ids_str})?{warn_txt}"
+            )
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("merge", f"Submit 'merge ok' ({len(marked_groups)})")
+            dialog.set_response_appearance("merge", Adw.ResponseAppearance.SUGGESTED)
 
-        def on_response(d, resp):
-            if resp == "merge":
-                count = 0
-                for g in marked_groups:
-                    res = self.service.accept_group(g.pr_id)
-                    if res.success:
-                        count += 1
-                self.show_toast(f"Successfully submitted 'merge ok' on {count} PR(s).")
-                self.clear_groups_marked()
+            def on_response(d, resp):
+                if resp == "merge":
+                    self.show_toast(f"Submitting 'merge ok' on {len(marked_groups)} PR(s)...")
+                    self.clear_groups_marked()
 
-        dialog.connect("response", on_response)
-        dialog.present()
+                    def worker():
+                        count = 0
+                        failed_ids = []
+                        for g in marked_groups:
+                            try:
+                                res = self.service.accept_group(g.pr_id)
+                                if res.success:
+                                    count += 1
+                                else:
+                                    failed_ids.append(f"#{g.pr_id}")
+                            except Exception:
+                                failed_ids.append(f"#{g.pr_id}")
+
+                        def on_done():
+                            if failed_ids:
+                                self.show_toast(f"⚠️ Submitted 'merge ok' on {count}/{len(marked_groups)} PR(s) (failed: {', '.join(failed_ids)}).")
+                            else:
+                                self.show_toast(f"🎉 Successfully submitted 'merge ok' on {count} PR(s).")
+                            self.refresh_data()
+
+                        GLib.idle_add(on_done)
+
+                    self.executor.submit(worker)
+
+            dialog.connect("response", on_response)
+            dialog.present()
+
+        uncached = [g for g in marked_groups if g.pr_id not in self.obs_status_cache]
+        if not uncached:
+            present_batch_dialog()
+        else:
+            self.show_toast(f"Checking OBS staging build status for {len(uncached)} PR(s)...")
+            btn.set_sensitive(False)
+            def check_worker():
+                for g in uncached:
+                    try:
+                        obs = self.service.get_obs_build_status(g.pr_id, g.branch)
+                    except Exception as e:
+                        obs = {"status": "none", "error": str(e)}
+                    self.obs_status_cache[g.pr_id] = obs
+                    self.pending_obs_queries.discard(g.pr_id)
+                    GLib.idle_add(self.apply_row_obs_styling, g.pr_id, obs)
+                GLib.idle_add(present_batch_dialog)
+            self.executor.submit(check_worker)
 
     def on_accept_clicked(self, btn):
         if not self.selected_group:
@@ -1321,37 +1399,65 @@ class StagingGuiWindow(Adw.ApplicationWindow):
         if self.selected_group.mergeable is False:
             self.show_toast(f"❌ Blocked: PR #{self.selected_group.pr_id} has Git merge conflicts with '{self.selected_group.branch}'!")
             return
-        # Pre-Merge OBS Failure Guard
-        obs = self.service.get_obs_build_status(self.selected_group.pr_id, self.selected_group.branch)
-        warn_txt = ""
-        if obs.get("status") == "failed":
-            failed_str = ", ".join(obs.get("failed_pkgs", [])[:3])
-            warn_txt = f"\n\n⚠️ WARNING: OBS staging build is FAILING ({failed_str})!"
 
-        dialog = Adw.MessageDialog(
-            transient_for=self,
-            heading="Signal Staging Merge Approval",
-            body=f"Submit 'merge ok' for PR #{self.selected_group.pr_id} ('{self.selected_group.title}')?{warn_txt}"
-        )
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("merge", "Submit 'merge ok'")
-        dialog.set_response_appearance("merge", Adw.ResponseAppearance.SUGGESTED)
+        target_group = self.selected_group
 
-        def on_response(d, resp):
-            if resp == "merge":
-                res = self.service.accept_group(self.selected_group.pr_id)
-                self.show_operation_result(res)
+        def present_single_dialog():
+            btn.set_sensitive(not self.service.client.is_read_only)
+            obs = self.obs_status_cache.get(target_group.pr_id, {})
+            warn_txt = ""
+            if obs.get("status") == "failed":
+                failed_str = ", ".join(obs.get("failed_pkgs", [])[:3])
+                warn_txt = f"\n\n⚠️ WARNING: OBS staging build is FAILING ({failed_str})!"
 
-        dialog.connect("response", on_response)
-        dialog.present()
+            dialog = Adw.MessageDialog(
+                transient_for=self,
+                heading="Signal Staging Merge Approval",
+                body=f"Submit 'merge ok' for PR #{target_group.pr_id} ('{target_group.title}')?{warn_txt}"
+            )
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("merge", "Submit 'merge ok'")
+            dialog.set_response_appearance("merge", Adw.ResponseAppearance.SUGGESTED)
+
+            def on_response(d, resp):
+                if resp == "merge":
+                    self.show_toast(f"Submitting 'merge ok' for PR #{target_group.pr_id}...")
+                    def worker():
+                        res = self.service.accept_group(target_group.pr_id)
+                        def on_done():
+                            self.show_operation_result(res)
+                            if res.success:
+                                self.refresh_data()
+                        GLib.idle_add(on_done)
+                    self.executor.submit(worker)
+
+            dialog.connect("response", on_response)
+            dialog.present()
+
+        if target_group.pr_id in self.obs_status_cache:
+            present_single_dialog()
+        else:
+            self.show_toast(f"Checking OBS staging build status for PR #{target_group.pr_id}...")
+            btn.set_sensitive(False)
+            def check_worker():
+                try:
+                    obs = self.service.get_obs_build_status(target_group.pr_id, target_group.branch)
+                except Exception as e:
+                    obs = {"status": "none", "error": str(e)}
+                self.obs_status_cache[target_group.pr_id] = obs
+                self.pending_obs_queries.discard(target_group.pr_id)
+                GLib.idle_add(self.apply_row_obs_styling, target_group.pr_id, obs)
+                GLib.idle_add(present_single_dialog)
+            self.executor.submit(check_worker)
 
     def on_disintegrate_clicked(self, btn):
         if not self.selected_group:
             return
+        target_pr_id = self.selected_group.pr_id
         dialog = Adw.MessageDialog(
             transient_for=self,
             heading="Disintegrate Staging Group",
-            body=f"Break down #{self.selected_group.pr_id} back into individual standalone PRs? All child PRs will be reopened."
+            body=f"Break down #{target_pr_id} back into individual standalone PRs? All child PRs will be reopened."
         )
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("disint", "Disintegrate")
@@ -1359,10 +1465,15 @@ class StagingGuiWindow(Adw.ApplicationWindow):
 
         def on_response(d, resp):
             if resp == "disint":
-                res = self.service.disintegrate_group(self.selected_group.pr_id)
-                self.show_operation_result(res)
-                if res.success:
-                    self.refresh_data()
+                self.show_toast(f"Disintegrating group #{target_pr_id}...")
+                def worker():
+                    res = self.service.disintegrate_group(target_pr_id)
+                    def on_done():
+                        self.show_operation_result(res)
+                        if res.success:
+                            self.refresh_data()
+                    GLib.idle_add(on_done)
+                self.executor.submit(worker)
 
         dialog.connect("response", on_response)
         dialog.present()

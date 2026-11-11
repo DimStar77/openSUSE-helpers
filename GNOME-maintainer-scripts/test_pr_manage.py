@@ -1335,6 +1335,95 @@ class TestGuiComponents(unittest.TestCase):
         # Clean timer
         win.arm_auto_refresh_timer(0)
 
+    def test_staging_gui_batch_accept_non_blocking_cached(self):
+        app = pg.StagingGuiApp(self.service)
+        win = pg.StagingGuiWindow(app, self.service)
+
+        g1 = ss.StagingGroup(100, "PR 100", "factory", "ref1", "zenity", [pm.PackageToken("GNOME", "zenity", 1)])
+        g2 = ss.StagingGroup(200, "PR 200", "factory", "ref2", "gtk4", [pm.PackageToken("GNOME", "gtk4", 18)])
+        win.groups = [g1, g2]
+        win.selected_groups_marked.add(100)
+        win.selected_groups_marked.add(200)
+
+        # Pre-populate cache so no synchronous network calls are needed
+        win.obs_status_cache[100] = {"status": "succeeded"}
+        win.obs_status_cache[200] = {"status": "succeeded"}
+
+        mock_dialog = MagicMock()
+        with patch.object(pg.Adw, "MessageDialog", return_value=mock_dialog):
+            with patch.object(self.service, "get_obs_build_status") as mock_obs:
+                win.on_batch_accept_clicked(win.btn_accept_marked)
+                # Verification: synchronous get_obs_build_status was NOT called
+                mock_obs.assert_not_called()
+                # Verification: MessageDialog was presented immediately
+                mock_dialog.present.assert_called_once()
+
+    def test_staging_gui_batch_accept_worker_submission(self):
+        app = pg.StagingGuiApp(self.service)
+        win = pg.StagingGuiWindow(app, self.service)
+
+        g1 = ss.StagingGroup(100, "PR 100", "factory", "ref1", "zenity", [pm.PackageToken("GNOME", "zenity", 1)])
+        g2 = ss.StagingGroup(200, "PR 200", "factory", "ref2", "gtk4", [pm.PackageToken("GNOME", "gtk4", 18)])
+        win.groups = [g1, g2]
+        win.selected_groups_marked.add(100)
+        win.selected_groups_marked.add(200)
+        win.obs_status_cache[100] = {"status": "succeeded"}
+        win.obs_status_cache[200] = {"status": "succeeded"}
+
+        mock_dialog = MagicMock()
+        with patch.object(pg.Adw, "MessageDialog", return_value=mock_dialog):
+            win.on_batch_accept_clicked(win.btn_accept_marked)
+
+        mock_dialog.present.assert_called_once()
+        # Find the response callback registered on the dialog
+        response_cb = None
+        for call_args in mock_dialog.connect.call_args_list:
+            if call_args[0][0] == "response":
+                response_cb = call_args[0][1]
+                break
+        self.assertIsNotNone(response_cb)
+
+        # Simulate user clicking "merge" response
+        workers_submitted = []
+        with patch.object(win.executor, "submit", side_effect=lambda fn: (workers_submitted.append(fn), fn())[1]):
+            with patch.object(self.service, "accept_group", return_value=ss.OperationResult(True, "OK")) as mock_accept:
+                with patch("gi.repository.GLib.idle_add", side_effect=lambda fn, *a: fn(*a)):
+                    with patch.object(win, "refresh_data"):
+                        response_cb(mock_dialog, "merge")
+                        self.assertEqual(len(workers_submitted), 1)
+                        self.assertEqual(mock_accept.call_count, 2)
+                        mock_accept.assert_any_call(100)
+                        mock_accept.assert_any_call(200)
+
+    def test_staging_gui_single_accept_worker_submission(self):
+        app = pg.StagingGuiApp(self.service)
+        win = pg.StagingGuiWindow(app, self.service)
+
+        g1 = ss.StagingGroup(100, "PR 100", "factory", "ref1", "zenity", [pm.PackageToken("GNOME", "zenity", 1)])
+        win.select_group(g1)
+        win.obs_status_cache[100] = {"status": "succeeded"}
+
+        mock_dialog = MagicMock()
+        with patch.object(pg.Adw, "MessageDialog", return_value=mock_dialog):
+            win.on_accept_clicked(win.btn_accept)
+
+        mock_dialog.present.assert_called_once()
+        response_cb = None
+        for call_args in mock_dialog.connect.call_args_list:
+            if call_args[0][0] == "response":
+                response_cb = call_args[0][1]
+                break
+        self.assertIsNotNone(response_cb)
+
+        workers_submitted = []
+        with patch.object(win.executor, "submit", side_effect=lambda fn: (workers_submitted.append(fn), fn())[1]):
+            with patch.object(self.service, "accept_group", return_value=ss.OperationResult(True, "OK")) as mock_accept:
+                with patch("gi.repository.GLib.idle_add", side_effect=lambda fn, *a: fn(*a)):
+                    with patch.object(win, "refresh_data"):
+                        response_cb(mock_dialog, "merge")
+                        self.assertEqual(len(workers_submitted), 1)
+                        mock_accept.assert_called_once_with(100)
+
 
 if __name__ == '__main__':
     unittest.main()
