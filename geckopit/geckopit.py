@@ -296,13 +296,19 @@ class PackageRow(Gtk.ListBoxRow):
                     )
                     self.badges_box.append(self.create_badge(f"SR #{req_id} (outdated)", "blue", tooltip=tt))
                 elif sr_info and sr_info.get("status") == "pending":
+                    creator = req.get("creator") or "maintainer"
+                    local_src = (sync_data.get("osc_project") or "") if sync_data else ""
+                    is_contributor = pool_submit.is_incoming_contributor_request(req, local_source_project=local_src)
+                    badge_color = "orange" if is_contributor else "blue"
+                    c_line = f"• Contributor: <b>@{creator}</b>\n" if is_contributor else ""
                     tt = (
                         f"<b>Submit Request Status</b>\n"
-                        f"• Pending Submit Request: <b>#{req_id}</b> ({st})\n"
+                        f"• {'Incoming Contributor' if is_contributor else 'Pending'} Submit Request: <b>#{req_id}</b> ({st})\n"
+                        f"{c_line}"
                         f"• Source: <b>{src}</b>\n"
                         f"• Target: <b>{tgt}/{short_name}</b>"
                     )
-                    self.badges_box.append(self.create_badge(f"SR #{req_id}", "blue", tooltip=tt))
+                    self.badges_box.append(self.create_badge(f"SR #{req_id}", badge_color, tooltip=tt))
                 elif sr_info and sr_info.get("status") == "accepted_pending_sync":
                     tt = (
                         f"<b>Submit Request Status</b>\n"
@@ -2384,7 +2390,8 @@ class SyncWindow(Adw.ApplicationWindow):
         if gen is not None and gen != getattr(self, "scan_generation", 0):
             return
         try:
-            pending = dict(pool_submit.get_pending_obs_requests("openSUSE:Factory"))
+            obs_user = pool_submit.get_obs_user()
+            pending = dict(pool_submit.get_pending_obs_requests("openSUSE:Factory", user=obs_user))
             if gen is not None and gen != getattr(self, "scan_generation", 0):
                 return
             accepted = dict(pool_submit.get_recently_accepted_obs_requests("openSUSE:Factory"))
@@ -2595,6 +2602,11 @@ class SyncWindow(Adw.ApplicationWindow):
                 force_refresh=force_refresh
             )
             data["pool_sr"] = sr_res if (sr_res and sr_res.get("status") != "unsubmitted") else None
+            if data["pool_sr"] and hasattr(self, "obs_pending_requests") and isinstance(self.obs_pending_requests, dict):
+                req_obj = data["pool_sr"].get("request")
+                if req_obj:
+                    self.obs_pending_requests.setdefault(short_repo, []).append(req_obj)
+                    self.obs_pending_requests.setdefault(repo, []).append(req_obj)
         else:
             data["pool_sr"] = None
         wt_data = self.check_worktrees_for_repo(repo)
@@ -4828,9 +4840,21 @@ class SyncWindow(Adw.ApplicationWindow):
             if p.get("base") == target_br:
                 matching_pr = p
                 break
+
+        sync_data = self.package_data.get(package_name, {}).get("sync") or {}
+        sr_info = sync_data.get("pool_sr")
+        is_contributor_sr = False
         if matching_pr:
             p_num = matching_pr.get("number")
             pr_hint = f" <span size='small' foreground='#3584e4'>[PR #{p_num} pending]</span>"
+        elif sr_info and sr_info.get("status") in ("pending", "accepted_pending_sync"):
+            sr_id = sr_info.get("request_id") or (sr_info.get("request") or {}).get("id")
+            if sr_id:
+                pr_hint = f" <span size='small' foreground='#3584e4'>[SR #{sr_id} pending]</span>"
+            if sr_info.get("status") == "pending":
+                req = sr_info.get("request") or {}
+                local_src = sync_data.get("osc_project") or ""
+                is_contributor_sr = pool_submit.is_incoming_contributor_request(req, local_source_project=local_src)
 
         if not ver:
             self.stable_ver_lbl.set_text("Loading...")
@@ -4864,6 +4888,13 @@ class SyncWindow(Adw.ApplicationWindow):
                             self.update_factory_btn.set_label(f"Update Package to {upstream_stable}")
                     else:
                         self.update_factory_btn.set_label(f"Update {self.stable_b.capitalize()} to {upstream_stable}")
+
+                    if is_contributor_sr:
+                        req_id = sr_info.get("request_id") or (sr_info.get("request") or {}).get("id")
+                        c_name = (sr_info.get("request") or {}).get("creator") or "contributor"
+                        self.update_factory_btn.set_tooltip_text(f"⚠️ Contributor SR #{req_id} from @{c_name} is pending review")
+                    else:
+                        self.update_factory_btn.set_tooltip_text(None)
             elif is_metadata:
                 self.stable_ver_lbl.set_text("N/A (Metadata Package)")
                 self.update_factory_btn.set_sensitive(False)
@@ -4960,12 +4991,14 @@ class SyncWindow(Adw.ApplicationWindow):
             obs_p_loaded = hasattr(self, "obs_pending_requests") and isinstance(self.obs_pending_requests, dict) and bool(self.obs_pending_requests)
             obs_a_loaded = hasattr(self, "obs_accepted_requests") and isinstance(self.obs_accepted_requests, dict)
             if obs_p_loaded and sr_status and sr_status.get("status") in ("pending", "pending_outdated"):
-                if short_name not in self.obs_pending_requests and package_name not in self.obs_pending_requests:
-                    sr_status = None
-                    if package_name in self.package_data and "sync" in self.package_data[package_name]:
-                        self.package_data[package_name]["sync"]["pool_sr"] = None
-                        if hasattr(self, "update_row_ui"):
-                            self.update_row_ui(package_name)
+                tgt = (sr_status.get("request") or {}).get("target_project") or sr_status.get("target_project") or target_prj
+                if tgt == target_prj or tgt == "openSUSE:Factory":
+                    if short_name not in self.obs_pending_requests and package_name not in self.obs_pending_requests:
+                        sr_status = None
+                        if package_name in self.package_data and "sync" in self.package_data[package_name]:
+                            self.package_data[package_name]["sync"]["pool_sr"] = None
+                            if hasattr(self, "update_row_ui"):
+                                self.update_row_ui(package_name)
             elif obs_a_loaded and sr_status and sr_status.get("status") == "accepted_pending_sync":
                 if short_name not in self.obs_accepted_requests and package_name not in self.obs_accepted_requests:
                     sr_status = None
@@ -5064,7 +5097,13 @@ class SyncWindow(Adw.ApplicationWindow):
                         self.submit_pool_btn.set_label("📤 Supersede SR")
                         self.submit_pool_btn.set_tooltip_text(f"Submit Request #{req_id} has outdated sources. Click to supersede #{req_id} with latest sources via osc sr")
                 elif sr_status.get("status") == "pending":
-                    p1_text = f"⏳ <span weight='bold' foreground='#e5a50a'>Pending Submit Request #{req_id}</span> ({st} from {src} ➔ {tgt})"
+                    creator = req.get("creator")
+                    local_src = sync.get("osc_project") or (pool_submit.resolve_source_obs_project(repo_path, default="") if repo_path else "")
+                    is_contributor = pool_submit.is_incoming_contributor_request(req, local_source_project=local_src, target_distribution_project=target_prj)
+                    if is_contributor:
+                        p1_text = f"📥 <span weight='bold' foreground='#e5a50a'>Pending Submit Request #{req_id}</span> ({st} from @{creator} ➔ {tgt})"
+                    else:
+                        p1_text = f"⏳ <span weight='bold' foreground='#e5a50a'>Pending Submit Request #{req_id}</span> ({st} from {src} ➔ {tgt})"
                     if hasattr(self, "submit_pool_btn"):
                         self.submit_pool_btn.set_sensitive(False)
                         self.submit_pool_btn.set_label("📤 Submit Pool")
@@ -5227,18 +5266,10 @@ class SyncWindow(Adw.ApplicationWindow):
             is_accepted = sr_info.get("status") == "accepted_pending_sync"
             is_outdated = sr_info.get("status") == "pending_outdated"
 
-            from helpers import fork_helper
-            obs_user = fork_helper.get_current_obs_user()
             local_src_prj = pool_submit.resolve_source_obs_project(repo_path, default="") if repo_path else ""
-
-            is_outgoing = bool(
-                (local_src_prj and src_prj == local_src_prj) or
-                (obs_user and creator == obs_user) or
-                (obs_user and src_prj == f"home:{obs_user}:Factory") or
-                t_prj == "openSUSE:Factory" or
-                (getattr(self, "is_scratch", None) is True)
-            )
-            is_incoming = not is_outgoing
+            target_dist = getattr(self, "default_target_project", "openSUSE:Factory") or "openSUSE:Factory"
+            is_incoming = pool_submit.is_incoming_contributor_request(req, local_source_project=local_src_prj, target_distribution_project=target_dist)
+            is_outgoing = not is_incoming
 
             items.append({
                 "type": "SR",
@@ -5864,6 +5895,11 @@ class SyncWindow(Adw.ApplicationWindow):
                 stable_branch=self.stable_b
             )
             data["pool_sr"] = sr_res if (sr_res and sr_res.get("status") != "unsubmitted") else None
+            if data["pool_sr"] and hasattr(self, "obs_pending_requests") and isinstance(self.obs_pending_requests, dict):
+                req_obj = data["pool_sr"].get("request")
+                if req_obj:
+                    self.obs_pending_requests.setdefault(short_repo, []).append(req_obj)
+                    self.obs_pending_requests.setdefault(repo, []).append(req_obj)
         else:
             data["pool_sr"] = None
         wt_data = self.check_worktrees_for_repo(repo)

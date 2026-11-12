@@ -424,11 +424,15 @@ def get_pending_obs_requests(
     parsed = {}
     seen_req_ids = set()
 
+    if user is None:
+        user = get_obs_user()
+
     # 1. Query target project requests if specified
     if target_project:
+        quoted_prj = target_project.replace("+", "%2B")
         cmd = [
             "osc", "api",
-            f"/request?view=collection&project={target_project}&states=review,new&types=submit"
+            f"/request?view=collection&project={quoted_prj}&states=review,new&types=submit"
         ]
         try:
             res = subprocess.run(
@@ -449,9 +453,10 @@ def get_pending_obs_requests(
 
     # 2. Query user's outgoing requests across all projects if specified
     if user:
+        quoted_user = user.replace("+", "%2B")
         cmd_u = [
             "osc", "api",
-            f"/request?view=collection&user={user}&states=review,new&types=submit"
+            f"/request?view=collection&user={quoted_user}&states=review,new&types=submit"
         ]
         try:
             res_u = subprocess.run(
@@ -531,7 +536,7 @@ def get_package_pending_obs_requests(
             )
 
     query = " and ".join(conditions)
-    cmd = ["osc", "api", f"/search/request?match={query}"]
+    cmd = ["osc", "api", f"/search/request?match={query.replace('+', '%2B')}"]
     try:
         res = subprocess.run(cmd, env=get_obs_env(), capture_output=True, text=True, timeout=timeout)
         if res.returncode == 0 and res.stdout.strip():
@@ -562,7 +567,7 @@ def get_recently_accepted_obs_requests(
     # Calculate ISO cutoff timestamp in UTC
     cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
     xpath = f"state/@name='accepted' and action/target/@project='{target_project}' and state/@when>'{cutoff}'"
-    cmd = ["osc", "api", f"/search/request?match={xpath}"]
+    cmd = ["osc", "api", f"/search/request?match={xpath.replace('+', '%2B')}"]
     try:
         res = subprocess.run(
             cmd,
@@ -893,6 +898,48 @@ def get_package_pool_submission_status(
         "request_id": None,
         "source_project": None,
     }
+
+def is_incoming_contributor_request(
+    request: Optional[Dict[str, Any]],
+    local_source_project: Optional[str] = None,
+    target_distribution_project: str = "openSUSE:Factory"
+) -> bool:
+    """
+    Determines whether a submit request is an incoming contributor submission
+    targeting the package's devel project (requiring maintainer review/action),
+    versus an outgoing submission in-flight to openSUSE:Factory or staging.
+    """
+    if not isinstance(request, dict) or not request:
+        return False
+
+    tgt = request.get("target_project") or ""
+    src = request.get("source_project") or ""
+    creator = request.get("creator") or ""
+    obs_user = get_obs_user()
+
+    # If submitted by current user, it is an outgoing submission
+    if obs_user and creator == obs_user:
+        return False
+
+    # Submissions targeting openSUSE:Factory (or target distribution pool) are outgoing
+    # to Factory awaiting distribution review/staging, never incoming to the devel project
+    if tgt == target_distribution_project or tgt == "openSUSE:Factory":
+        return False
+
+    # If originating from the local devel project, it was submitted by the team
+    if local_source_project and src == local_source_project:
+        return False
+
+    # If targeting the local devel project from an external project/branch, it is incoming!
+    if local_source_project and tgt == local_source_project and src != local_source_project:
+        return True
+
+    # If targeting any devel project (not Factory) from another project
+    if tgt and tgt != target_distribution_project and tgt != "openSUSE:Factory" and src != tgt:
+        return True
+
+    return False
+
 
 
 _STREAM_SYNC_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}

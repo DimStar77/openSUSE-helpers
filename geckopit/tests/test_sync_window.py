@@ -1909,6 +1909,123 @@ class TestSyncWindow(unittest.TestCase):
                 SyncWindow.update_detail_version_ui(mock_win, "dimstar/vlc")
                 markup_16_1 = mock_win.stable_ver_lbl.set_markup.call_args[0][0]
                 self.assertIn("[PR #3 pending]", markup_16_1)
+    def test_update_detail_version_ui_with_pending_contributor_sr(self):
+        """Verifies update_detail_version_ui displays [SR #N pending] and adds a warning tooltip on update button for contributor SR."""
+        mock_win = mock.Mock()
+        mock_win.current_selected_package = "devel:libraries:c_c++/libblockdev"
+        mock_win.stable_b = "factory"
+        mock_win.unstable_b = None
+        mock_win.stable_ver_lbl = mock.Mock()
+        mock_win.update_factory_btn = mock.Mock()
+        mock_win.detail_web_btn = mock.Mock()
+        mock_win.get_mapped_worktree_path.return_value = "/mock/libblockdev"
+
+        sr_info = {
+            "status": "pending",
+            "request_id": "1396941",
+            "request": {
+                "id": "1396941",
+                "creator": "iznogood",
+                "state": "review",
+                "source_project": "home:iznogood:branches:devel:libraries:c_c++",
+                "target_project": "devel:libraries:c_c++"
+            }
+        }
+
+        mock_win.package_data = {
+            "devel:libraries:c_c++/libblockdev": {
+                "version": {"factory_ver": "3.5.0", "upstream_stable": "3.6.0"},
+                "sync": {"is_osc": True, "osc_project": "devel:libraries:c_c++", "pool_sr": sr_info},
+                "pr": {"has_pr": False, "prs": []}
+            }
+        }
+
+        with mock.patch("geckopit.SyncWindow.get_git_head_file", return_value=None):
+            with mock.patch("helpers.pool_submit.get_obs_user", return_value="dimstar"):
+                SyncWindow.update_detail_version_ui(mock_win, "devel:libraries:c_c++/libblockdev")
+
+        markup = mock_win.stable_ver_lbl.set_markup.call_args[0][0]
+        self.assertIn("3.5.0", markup)
+        self.assertIn("3.6.0 (Update Available)", markup)
+        self.assertIn("[SR #1396941 pending]", markup)
+        mock_win.update_factory_btn.set_tooltip_text.assert_called_with("⚠️ Contributor SR #1396941 from @iznogood is pending review")
+
+    def test_sync_row_incoming_contributor_sr_orange_badge(self):
+        """Verifies PackageRow displays an orange badge and contributor tooltip for incoming contributor SR."""
+        from geckopit import PackageRow
+        mock_win = mock.Mock()
+
+        row = PackageRow("devel:libraries:c_c++/libblockdev", mock_win)
+        sr_info = {
+            "status": "pending",
+            "request_id": "1396941",
+            "source_project": "home:iznogood:branches:devel:libraries:c_c++",
+            "target_project": "devel:libraries:c_c++",
+            "request": {
+                "id": "1396941",
+                "creator": "iznogood",
+                "state": "review",
+                "source_project": "home:iznogood:branches:devel:libraries:c_c++",
+                "target_project": "devel:libraries:c_c++"
+            }
+        }
+        sync_data = {
+            "is_osc": True,
+            "osc_project": "devel:libraries:c_c++",
+            "pool_ahead": 0,
+            "pool_behind": 0,
+            "pool_status": "OSC Managed",
+            "pool_sr": sr_info
+        }
+
+        with mock.patch("helpers.pool_submit.get_obs_user", return_value="dimstar"):
+            row.update_ui(sync_data, {}, {}, {})
+
+        badge = row.badges_box.get_first_child()
+        self.assertIsNotNone(badge)
+        self.assertIn("SR #1396941", badge.get_label())
+        self.assertIn("#ff9f0a", badge.get_label())  # orange background
+        self.assertIn("Incoming Contributor Submit Request: #1396941", badge.get_tooltip_text())
+        self.assertIn("Contributor: @iznogood", badge.get_tooltip_text())
+    def test_sync_row_co_maintainer_outgoing_sr_blue_badge(self):
+        """Verifies PackageRow displays a blue badge (monitoring/waiting) when an outgoing SR to Factory was submitted by a co-maintainer."""
+        from geckopit import PackageRow
+        mock_win = mock.Mock()
+
+        row = PackageRow("patterns-gnome", mock_win)
+        sr_info = {
+            "status": "pending",
+            "request_id": "1396743",
+            "source_project": "GNOME:Factory",
+            "target_project": "openSUSE:Factory",
+            "request": {
+                "id": "1396743",
+                "creator": "iznogood",
+                "state": "review",
+                "source_project": "GNOME:Factory",
+                "target_project": "openSUSE:Factory"
+            }
+        }
+        sync_data = {
+            "is_osc": False,
+            "pool_ahead": 0,
+            "pool_behind": 0,
+            "pool_status": "In Sync",
+            "pool_sr": sr_info
+        }
+
+        with mock.patch("helpers.pool_submit.get_obs_user", return_value="dimstar"):
+            row.update_ui(sync_data, {}, {}, {})
+
+        badge = row.badges_box.get_first_child()
+        self.assertIsNotNone(badge)
+        self.assertIn("SR #1396743", badge.get_label())
+        self.assertIn("#3584e4", badge.get_label())  # blue background (monitoring/waiting)
+        self.assertNotIn("#ff9f0a", badge.get_label())  # NOT orange
+        self.assertIn("Pending Submit Request: #1396743", badge.get_tooltip_text())
+        self.assertNotIn("Incoming Contributor", badge.get_tooltip_text())
+
+
 
     def test_package_row_portfolio_category_and_osc_badge(self):
         from geckopit import PackageRow

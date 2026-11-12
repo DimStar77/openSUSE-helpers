@@ -542,6 +542,79 @@ class TestSinglePackageDashboardFormatting(unittest.TestCase):
                     out = buf.getvalue()
                     self.assertIn("1.1.0 (auto-detected from upstream release 1.1.0)", out)
 
+
+    def test_dashboard_git_package_with_incoming_contributor_sr(self):
+        """Tests rendering dashboard for a Git package with an incoming contributor SR."""
+        import io
+        from unittest.mock import patch
+
+        sr_data = {
+            "status": "pending",
+            "request_id": "1397076",
+            "state": "review",
+            "source_project": "home:iznogood:branches:GNOME:Factory",
+            "target_project": "GNOME:Factory",
+            "request": {
+                "id": "1397076",
+                "creator": "iznogood",
+                "state": "review",
+                "source_project": "home:iznogood:branches:GNOME:Factory",
+                "target_project": "GNOME:Factory"
+            }
+        }
+        data = {
+            "repo_name": "libblockdev",
+            "pkg_dir": "/mock/libblockdev",
+            "active_branch": "factory",
+            "stable_branch": "factory",
+            "unstable_branch": None,
+            "worktree": {"ahead": 0, "behind": 0, "dirty": False, "untracked": False, "head": "factory"},
+            "sync": {"pool_ahead": 0, "pool_behind": 0, "pool_status": "In Sync", "is_osc": False, "needs_action": False, "pool_sr": sr_data},
+            "version": {"status": "success", "is_metadata": False, "factory_ver": "3.5.0", "upstream_stable": "3.6.0", "needs_update": True},
+            "pr": {"has_pr": False, "has_forward_pr": False, "count": 0, "prs": []}
+        }
+
+        buf = io.StringIO()
+        with patch("helpers.pool_submit.get_obs_user", return_value="dimstar"):
+            with patch("sys.stdout", buf):
+                self.cli.render_single_package_dashboard(data)
+
+        out = buf.getvalue()
+        self.assertIn("[SR #1397076 pending]", out)
+        self.assertIn("Review Contributor SR #1397076 from iznogood", out)
+        self.assertIn("osc rq show 1397076", out)
+        self.assertNotIn("geckopit-cli --upgrade", out)
+
+    def test_run_single_package_version_with_pending_sr(self):
+        """Tests run_single_package_version displays [SR #N pending] annotation when an SR is pending."""
+        import io
+        from unittest.mock import patch
+        import cli.dashboard as cli_dash
+
+        fake_ver = {
+            "status": "success",
+            "factory_ver": "3.5.0",
+            "upstream_stable": "3.6.0",
+            "next_ver": "—",
+            "upstream_latest": "—",
+            "needs_update": True
+        }
+        fake_sr = {
+            "status": "pending",
+            "request_id": "1396941",
+            "request": {"id": "1396941", "creator": "iznogood"}
+        }
+
+        buf = io.StringIO()
+        with patch.object(cli_dash.sb, "check_repo_version", return_value=("libblockdev", fake_ver)):
+            with patch.object(cli_dash.pool_submit, "get_package_pool_submission_status", return_value=fake_sr):
+                with patch("sys.stdout", buf):
+                    cli_dash.run_single_package_version("/mock/libblockdev", branch="factory")
+
+        out = buf.getvalue()
+        self.assertIn("Update available: 3.5.0 ➔ 3.6.0", out)
+        self.assertIn("[SR #1396941 pending]", out)
+
 if __name__ == '__main__':
 
 

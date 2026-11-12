@@ -94,8 +94,7 @@ def render_single_package_dashboard(data):
             tgt = req.get("target_project", "Factory")
             creator = req.get("creator") or "contributor"
             src = req.get("source_project", "")
-            obs_user = pool_submit.get_obs_user()
-            if creator != obs_user and src != osc_prj:
+            if pool_submit.is_incoming_contributor_request(req, local_source_project=osc_prj):
                 pool_str = f"{sb.YELLOW}📥 Pending Contributor SR #{req['id']} ({req['state']} from {creator} ➔ {tgt}){sb.RESET}"
             else:
                 pool_str = f"{sb.YELLOW}⏳ Pending SR #{req['id']} ({req['state']} ➔ {tgt}){sb.RESET}"
@@ -334,7 +333,13 @@ def render_single_package_dashboard(data):
                     f_status = f"{sb.DIM}⏸️  Ignored: {f_ver} ➔ {u_stable}{sb.RESET}"
                 else:
                     matching_pr = next((p for p in pr.get('prs', []) if p.get('base') == st_branch), None)
-                    pr_annot = f" {sb.CYAN}[PR #{matching_pr['number']} pending]{sb.RESET}" if matching_pr else ""
+                    if matching_pr:
+                        pr_annot = f" {sb.CYAN}[PR #{matching_pr['number']} pending]{sb.RESET}"
+                    elif pool_sub and pool_sub.get("status") in ("pending", "accepted_pending_sync"):
+                        sr_id = pool_sub.get("request_id") or (pool_sub.get("request") or {}).get("id")
+                        pr_annot = f" {sb.CYAN}[SR #{sr_id} pending]{sb.RESET}" if sr_id else ""
+                    else:
+                        pr_annot = ""
                     f_status = f"{sb.YELLOW}🔺 Update available: {f_ver} ➔ {u_stable}{sb.RESET}{pr_annot}"
             else:
                 f_status = f"{sb.GREEN}✅ Up-to-date ({f_ver}){sb.RESET}"
@@ -355,7 +360,7 @@ def render_single_package_dashboard(data):
     actions = []
     if is_osc:
         sr = sync.get("pool_sr")
-        if not sr:
+        if not sr or sr.get("status") == "unsubmitted":
             sr = pool_submit.get_package_pool_submission_status(
                 repo,
                 target_project=None,
@@ -367,7 +372,7 @@ def render_single_package_dashboard(data):
         obs_user = pool_submit.get_obs_user()
         src_prj = req.get("source_project", "")
         osc_prj = sync.get('osc_project') or 'OBS'
-        is_contributor_sr = bool(sr and sr.get("status") == "pending" and creator and creator != obs_user and src_prj != osc_prj)
+        is_contributor_sr = bool(sr and sr.get("status") == "pending" and pool_submit.is_incoming_contributor_request(req, local_source_project=osc_prj))
 
         if is_contributor_sr:
             req_id = req.get("id") or sr.get("request_id")
@@ -451,7 +456,24 @@ def render_single_package_dashboard(data):
         elif head == st_branch and unst_branch:
             if next_ahead > 0 and not pr.get('has_forward_pr'):
                 actions.append(f"🔀 Unstable branch '{unst_branch}' has {next_ahead} unforwarded commit{'s' if next_ahead != 1 else ''} ready to forward.")
-        if ver.get('needs_update'):
+        # Check for incoming contributor submit request
+        git_sr = sync.get("pool_sr")
+        if not git_sr or git_sr.get("status") == "unsubmitted":
+            git_sr = pool_submit.get_package_pool_submission_status(
+                repo,
+                target_project="openSUSE:Factory",
+                pkg_dir=data.get('pkg_dir'),
+                stable_branch=data.get('stable_branch', 'factory')
+            )
+        git_req = (git_sr.get("request") or {}) if git_sr else {}
+        git_creator = git_req.get("creator")
+        local_src_prj = pool_submit.resolve_source_obs_project(data.get('pkg_dir'), default="")
+        is_git_contributor_sr = bool(git_sr and git_sr.get("status") == "pending" and pool_submit.is_incoming_contributor_request(git_req, local_source_project=local_src_prj))
+
+        if is_git_contributor_sr:
+            req_id = git_req.get("id") or git_sr.get("request_id")
+            actions.append(f"📥 Review Contributor SR #{req_id} from {git_creator}: {sb.BOLD}osc rq show {req_id}{sb.RESET}")
+        elif ver.get('needs_update'):
             target_v = u_latest if branch == 'next' and u_latest != '—' else u_stable
             p_dir = data.get('pkg_dir', '.')
             h_cand = get_upgrade_helper(p_dir)
@@ -554,6 +576,13 @@ def run_single_package_version(pkg_dir=".", branch=None):
     ignored = prof.get("ignored_versions") or prof.get("ignored_unstable_versions", {})
 
     _, data = sb.check_repo_version(pkg_name, branch, st_b, unst_b, parent_dir, ignored)
+    sr = pool_submit.get_package_pool_submission_status(pkg_name, target_project=None, pkg_dir=pkg_dir)
+    sr_annot = ""
+    if sr and sr.get("status") in ("pending", "accepted_pending_sync"):
+        sr_id = sr.get("request_id") or (sr.get("request") or {}).get("id")
+        if sr_id:
+            sr_annot = f" {sb.CYAN}[SR #{sr_id} pending]{sb.RESET}"
+
     print(f"\n📦 {sb.BOLD}Package Upstream Version: {sb.CYAN}{pkg_name}{sb.RESET}")
     print(f"{sb.BOLD}{'='*60}{sb.RESET}")
     f_ver = data.get("factory_ver", "N/A")
@@ -563,7 +592,7 @@ def run_single_package_version(pkg_dir=".", branch=None):
 
     if not branch or branch == "factory":
         if sb.is_version_newer(u_stable, f_ver, pkg_name):
-            status = f"{sb.YELLOW}🔺 Update available: {f_ver} ➔ {u_stable}{sb.RESET}"
+            status = f"{sb.YELLOW}🔺 Update available: {f_ver} ➔ {u_stable}{sb.RESET}{sr_annot}"
         else:
             status = f"{sb.GREEN}✅ Up-to-date ({f_ver}){sb.RESET}"
         print(f"  Stable:        {status}")

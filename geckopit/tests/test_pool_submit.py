@@ -25,6 +25,12 @@ import pool_submit
 
 class TestPoolSubmit(unittest.TestCase):
 
+    def setUp(self):
+        pool_submit._PENDING_REQUESTS_CACHE.clear()
+        pool_submit._ACCEPTED_REQUESTS_CACHE.clear()
+        pool_submit._PACKAGE_REVISIONS_CACHE.clear()
+        pool_submit._SRCMD5_CACHE.clear()
+
     def test_get_obs_env(self):
         with patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/test-bus"}):
             env = pool_submit.get_obs_env()
@@ -812,6 +818,62 @@ r367 | unknown | 2026-10-22 14:14:00 | 6341df4d71d5bcfef3f4adb4394a2231 | 3.0.24
             self.assertIn("ibus", reqs)
             self.assertEqual(reqs["ibus"][0]["id"], "1393059")
             self.assertEqual(reqs["ibus"][0]["target_project"], "M17N")
+
+
+    def test_get_package_pending_obs_requests_encodes_plus_in_devel_project(self):
+        """Verifies get_package_pending_obs_requests encodes '+' as '%2B' for projects like devel:libraries:c_c++."""
+        from unittest.mock import patch, MagicMock
+
+        captured_cmd = []
+        def fake_run(cmd, *args, **kwargs):
+            captured_cmd.append(cmd)
+            m = MagicMock(returncode=0)
+            m.stdout = '<collection matches="0"/>'
+            return m
+
+        with patch("subprocess.run", side_effect=fake_run):
+            pool_submit.get_package_pending_obs_requests("libblockdev", target_project=None, source_project="devel:libraries:c_c++")
+            self.assertTrue(len(captured_cmd) > 0)
+            cmd_str = " ".join(captured_cmd[0])
+            self.assertIn("devel:libraries:c_c%2B%2B", cmd_str)
+            self.assertNotIn("devel:libraries:c_c++", cmd_str)
+
+    def test_get_pending_obs_requests_defaults_to_obs_user(self):
+        """Verifies get_pending_obs_requests queries user's requests via get_obs_user() by default."""
+        from unittest.mock import patch, MagicMock
+
+        captured_cmds = []
+        def fake_run(cmd, *args, **kwargs):
+            captured_cmds.append(" ".join(cmd))
+            return MagicMock(returncode=0, stdout='<collection matches="0"/>')
+
+        with patch("helpers.pool_submit.get_obs_user", return_value="dimstar"):
+            with patch("subprocess.run", side_effect=fake_run):
+                pool_submit.get_pending_obs_requests(target_project="openSUSE:Factory", user=None, force_refresh=True)
+                has_user_query = any("user=dimstar" in c for c in captured_cmds)
+                self.assertTrue(has_user_query)
+
+
+    def test_is_incoming_contributor_request(self):
+        """Verifies is_incoming_contributor_request correctly differentiates incoming contributor submissions from co-maintainer outgoing submissions."""
+        from unittest.mock import patch
+
+        with patch("helpers.pool_submit.get_obs_user", return_value="dimstar"):
+            # 1. Maintainer own outgoing submission to Factory -> False (outgoing)
+            r_own = {"source_project": "GNOME:Factory", "target_project": "openSUSE:Factory", "creator": "dimstar"}
+            self.assertFalse(pool_submit.is_incoming_contributor_request(r_own, local_source_project="GNOME:Factory"))
+
+            # 2. Co-maintainer submission to Factory (e.g. patterns-gnome from GNOME:Factory by iznogood) -> False (outgoing)
+            r_co = {"source_project": "GNOME:Factory", "target_project": "openSUSE:Factory", "creator": "iznogood"}
+            self.assertFalse(pool_submit.is_incoming_contributor_request(r_co, local_source_project="GNOME:Factory"))
+
+            # 3. Incoming contributor submission to devel project (e.g. libblockdev from home:iznogood to devel:libraries:c_c++) -> True (incoming)
+            r_inc = {"source_project": "home:iznogood:branches:devel:libraries:c_c++", "target_project": "devel:libraries:c_c++", "creator": "iznogood"}
+            self.assertTrue(pool_submit.is_incoming_contributor_request(r_inc, local_source_project="devel:libraries:c_c++"))
+
+            # 4. Incoming contributor submission to GNOME:Factory from a 3rd party branch -> True (incoming)
+            r_inc_gnome = {"source_project": "home:alice:branches:GNOME:Factory", "target_project": "GNOME:Factory", "creator": "alice"}
+            self.assertTrue(pool_submit.is_incoming_contributor_request(r_inc_gnome, local_source_project="GNOME:Factory"))
 
 if __name__ == "__main__":
 
