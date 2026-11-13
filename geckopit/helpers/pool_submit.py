@@ -106,7 +106,7 @@ def parse_scmsync(scmsync_str: str) -> Tuple[str, str, Optional[str]]:
     branch = None
     if "trackingbranch" in query and query["trackingbranch"]:
         branch = query["trackingbranch"][0]
-    elif parsed.fragment and not re.match(r"^[0-9a-f]{40}$", parsed.fragment):
+    elif parsed.fragment and not re.match(r"^[0-9a-f]{40,64}$", parsed.fragment, re.IGNORECASE):
         branch = parsed.fragment
     return parsed.netloc.lower(), path, branch
 
@@ -268,27 +268,7 @@ def is_project_git_managed(
         if (now - cached.get("timestamp", 0)) < META_CACHE_TTL:
             return cached["result"]
 
-    # 1. Inspect project-level metadata
-    cmd = ["osc", "api", f"/source/{project}/_meta"]
-    try:
-        res = subprocess.run(
-            cmd,
-            env=get_obs_env(),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=True
-        )
-        root = ET.fromstring(res.stdout)
-        scmsync_el = root.find("scmsync")
-        if scmsync_el is not None and scmsync_el.text and scmsync_el.text.strip():
-            result = {"is_git": True, "scmsync_url": scmsync_el.text.strip()}
-            _META_CACHE[cache_key] = {"timestamp": now, "result": result}
-            return result
-    except Exception:
-        pass
-
-    # 2. Inspect package-level metadata
+    # 1. If package_name is provided, inspect package-level metadata first
     if package_name:
         pkg_base = package_name.split("/")[-1]
         try:
@@ -308,6 +288,38 @@ def is_project_git_managed(
                 return result
         except Exception:
             pass
+
+    # 2. Inspect project-level metadata
+    cmd = ["osc", "api", f"/source/{project}/_meta"]
+    try:
+        res = subprocess.run(
+            cmd,
+            env=get_obs_env(),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True
+        )
+        root = ET.fromstring(res.stdout)
+        scmsync_el = root.find("scmsync")
+        if scmsync_el is not None and scmsync_el.text and scmsync_el.text.strip():
+            raw_url = scmsync_el.text.strip()
+            # If checking a specific package and project points to a superproject (_ObsPrj),
+            # synthesize the package repository rather than returning _ObsPrj.
+            if package_name:
+                pkg_base = package_name.split("/")[-1]
+                scm_host, scm_repo, scm_branch = parse_scmsync(raw_url)
+                if scm_repo.endswith("/_ObsPrj") or scm_repo == "_ObsPrj":
+                    org_name = scm_repo.split("/")[0] if "/" in scm_repo else "pool"
+                    pkg_repo = f"{org_name}/{pkg_base}"
+                    branch_frag = f"#{scm_branch}" if scm_branch else ""
+                    raw_url = f"https://{scm_host or 'src.opensuse.org'}/{pkg_repo}{branch_frag}"
+
+            result = {"is_git": True, "scmsync_url": raw_url}
+            _META_CACHE[cache_key] = {"timestamp": now, "result": result}
+            return result
+    except Exception:
+        pass
 
     result = {"is_git": False, "scmsync_url": None}
     _META_CACHE[cache_key] = {"timestamp": now, "result": result}

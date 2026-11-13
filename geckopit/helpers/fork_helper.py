@@ -215,6 +215,11 @@ def resolve_package_devel_target(package_name: str, stream: str = "factory") -> 
             if "trackingbranch" in qs and qs["trackingbranch"]:
                 target_branch = qs["trackingbranch"][0]
 
+        # Guard against superproject (_ObsPrj): map to actual package name
+        if git_repo and (git_repo.endswith("/_ObsPrj") or git_repo == "_ObsPrj"):
+            git_repo = devel_package
+            scmsync_url = f"https://src.opensuse.org/{git_owner}/{git_repo}#{target_branch}"
+
     return {
         "package": pkg_clean,
         "stream": stream_clean,

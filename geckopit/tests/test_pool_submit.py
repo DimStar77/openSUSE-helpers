@@ -62,6 +62,35 @@ class TestPoolSubmit(unittest.TestCase):
             self.assertFalse(res["is_git"])
             self.assertIsNone(res["scmsync_url"])
 
+        # 3. Package in scmsync project where package metadata has its own scmsync
+        xml_prj_obsprj = """<project name="X11:lxde">
+  <scmsync>https://src.opensuse.org/lxde/_ObsPrj.git#master</scmsync>
+</project>"""
+        xml_pkg_scmsync = """<package name="patterns-lxde" project="X11:lxde">
+  <scmsync>https://src.opensuse.org/lxde/patterns-lxde#4f48e4fab7852fc6825d13553df8b25732aef232b601fdf1e294e96039f66c18</scmsync>
+  <url>https://src.opensuse.org/lxde/_ObsPrj.git</url>
+</package>"""
+        def mock_meta_run(cmd, **kwargs):
+            if "patterns-lxde" in cmd[2]:
+                return MagicMock(stdout=xml_pkg_scmsync, returncode=0)
+            return MagicMock(stdout=xml_prj_obsprj, returncode=0)
+
+        with patch("subprocess.run", side_effect=mock_meta_run):
+            res = pool_submit.is_project_git_managed("X11:lxde", package_name="patterns-lxde", force_refresh=True)
+            self.assertTrue(res["is_git"])
+            self.assertEqual(res["scmsync_url"], "https://src.opensuse.org/lxde/patterns-lxde#4f48e4fab7852fc6825d13553df8b25732aef232b601fdf1e294e96039f66c18")
+
+        # 4. Package in scmsync project where package metadata has no scmsync, synthesizing from _ObsPrj
+        def mock_meta_run_fallback(cmd, **kwargs):
+            if "new-pkg" in cmd[2]:
+                return MagicMock(stdout='<package name="new-pkg"></package>', returncode=0)
+            return MagicMock(stdout=xml_prj_obsprj, returncode=0)
+
+        with patch("subprocess.run", side_effect=mock_meta_run_fallback):
+            res = pool_submit.is_project_git_managed("X11:lxde", package_name="new-pkg", force_refresh=True)
+            self.assertTrue(res["is_git"])
+            self.assertEqual(res["scmsync_url"], "https://src.opensuse.org/lxde/new-pkg#master")
+
     def test_parse_obs_requests_collection(self):
         sample_xml = """<collection matches="2">
   <request id="1001" creator="packager1">
@@ -376,6 +405,16 @@ Binary file build.specials.obscpio deleted
         self.assertEqual(h2, "src.opensuse.org")
         self.assertEqual(r2, "GNOME/mutter")
         self.assertEqual(b2, "factory")
+
+        # Test scmsync parsing with SHA-256 (64 hex characters) commit hash
+        h3, r3, b3 = pool_submit.parse_scmsync("https://src.opensuse.org/lxde/patterns-lxde#4f48e4fab7852fc6825d13553df8b25732aef232b601fdf1e294e96039f66c18")
+        self.assertEqual(h3, "src.opensuse.org")
+        self.assertEqual(r3, "lxde/patterns-lxde")
+        self.assertIsNone(b3)
+
+        # Test scmsync parsing with SHA-1 (40 hex characters) commit hash
+        h4, r4, b4 = pool_submit.parse_scmsync("https://src.opensuse.org/lxde/patterns-lxde#074f3409cd7a01ebcaeb54d3bf8ab53d91cd113e")
+        self.assertIsNone(b4)
 
         # Test remote url parsing
         lh1, lr1 = pool_submit.parse_git_remote_url("gitea@src.opensuse.org:dimstar/vlc.git")

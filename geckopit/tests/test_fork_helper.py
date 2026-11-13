@@ -68,6 +68,37 @@ class TestForkHelper(unittest.TestCase):
                 self.assertEqual(res['target_branch'], 'factory')
                 self.assertEqual(res['devel_project'], 'Base:System')
 
+    def test_resolve_package_devel_target_factory_scmsync_package_sha(self):
+        """Verifies resolving a package whose package metadata contains scmsync with SHA-256 hash."""
+        with patch('helpers.fork_helper.get_devel_packages_map', return_value={'patterns-lxde': 'X11:lxde'}):
+            with patch('helpers.pool_submit.is_project_git_managed', return_value={
+                'is_git': True,
+                'scmsync_url': 'https://src.opensuse.org/lxde/patterns-lxde#4f48e4fab7852fc6825d13553df8b25732aef232b601fdf1e294e96039f66c18'
+            }):
+                res = fork_helper.resolve_package_devel_target('patterns-lxde', stream='factory')
+                self.assertTrue(res['is_git'])
+                self.assertEqual(res['git_owner'], 'lxde')
+                self.assertEqual(res['git_repo'], 'patterns-lxde')
+                self.assertEqual(res['target_branch'], 'factory')
+                self.assertEqual(res['devel_project'], 'X11:lxde')
+                self.assertEqual(res['git_url'], 'https://src.opensuse.org/lxde/patterns-lxde.git')
+
+    def test_resolve_package_devel_target_factory_scmsync_obsprj_guard(self):
+        """Verifies that an _ObsPrj repository is guarded and mapped to the package name."""
+        with patch('helpers.fork_helper.get_devel_packages_map', return_value={'patterns-lxde': 'X11:lxde'}):
+            with patch('helpers.pool_submit.is_project_git_managed', return_value={
+                'is_git': True,
+                'scmsync_url': 'https://src.opensuse.org/lxde/_ObsPrj.git#master'
+            }):
+                res = fork_helper.resolve_package_devel_target('patterns-lxde', stream='factory')
+                self.assertTrue(res['is_git'])
+                self.assertEqual(res['git_owner'], 'lxde')
+                self.assertEqual(res['git_repo'], 'patterns-lxde')
+                self.assertEqual(res['target_branch'], 'master')
+                self.assertEqual(res['devel_project'], 'X11:lxde')
+                self.assertEqual(res['git_url'], 'https://src.opensuse.org/lxde/patterns-lxde.git')
+                self.assertEqual(res['scmsync_url'], 'https://src.opensuse.org/lxde/patterns-lxde#master')
+
     def test_resolve_package_devel_target_factory_obs(self):
         with patch('helpers.fork_helper.get_devel_packages_map', return_value={'ibus': 'M17N'}):
             with patch('helpers.pool_submit.is_project_git_managed', return_value={'is_git': False}):
