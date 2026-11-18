@@ -419,24 +419,48 @@ class BaseChangelogStrategy(ABC):
 
             if not m:
                 is_header = False
-                if s.endswith(":"):
+                header_name = None
+                m_bracket = re.match(r'^\[([a-zA-Z0-9_\s/\-]+)\]:?$', s)
+                if m_bracket:
                     is_header = True
+                    header_name = m_bracket.group(1).strip()
+                elif s.endswith(":"):
+                    is_header = True
+                    header_name = s.rstrip(':').strip()
                 elif s.startswith('#'):
                     # Markdown category heading like '### Added' or '### Fixed'
                     is_header = True
+                    header_name = s.strip('# ').rstrip(':').strip()
                 elif i + 1 < n and re_bullet.match(filtered_lines[i + 1]):
                     is_header = True
+                    header_name = s.strip('# ').rstrip(':').strip()
 
                 if is_header:
                     if current_bullets or current_header:
                         sections.append((current_header, current_bullets))
                         current_bullets = []
-                    current_header = s.strip('# ').rstrip(':').strip()
+                    current_header = header_name
                     current_parent_bullet = None
                     i += 1
                     continue
                 else:
-                    if current_bullets:
+                    if current_header:
+                        if (
+                            re.match(r'^(translation\s+updates?|translations?):?', s, re.IGNORECASE)
+                            or re.search(r'updated?\s+.*translations?', s, re.IGNORECASE)
+                            or re.match(r"^updates?\s+(?:the\s+)?(?:all\s+)?(?:po|translations?)\b", s, re.IGNORECASE)
+                        ):
+                            has_translations = True
+                            i += 1
+                            continue
+                        if current_bullets and (line.startswith((' ', '	')) or (len(line) - len(line.lstrip()) >= 2)):
+                            sub_lvl, prev_txt = current_bullets[-1]
+                            current_bullets[-1] = (sub_lvl, prev_txt + ' ' + s)
+                        else:
+                            bullet_text = clean_bullet_text(s)
+                            if bullet_text:
+                                current_bullets.append((1, bullet_text))
+                    elif current_bullets:
                         sub_lvl, prev_txt = current_bullets[-1]
                         current_bullets[-1] = (sub_lvl, prev_txt + ' ' + s)
                     i += 1
@@ -1029,8 +1053,25 @@ def fetch_remote_release_notes(
         return None
 
     forge_type, host, path = coords
-    clean_v = target_version.lstrip("v")
-    tags = [f"v{clean_v}", clean_v, target_version]
+    clean_v = target_version.lstrip("vV")
+    candidate_bases = [clean_v]
+    if "." in clean_v:
+        parts = clean_v.rsplit(".", 1)
+        candidate_bases.append(f"{parts[0]}-{parts[1]}")
+        candidate_bases.append(clean_v.replace(".", "-"))
+        candidate_bases.append(clean_v.replace(".", "_"))
+    if "-" in clean_v:
+        candidate_bases.append(clean_v.replace("-", "."))
+        candidate_bases.append(clean_v.replace("-", "_"))
+    if "_" in clean_v:
+        candidate_bases.append(clean_v.replace("_", "."))
+        candidate_bases.append(clean_v.replace("_", "-"))
+
+    tags = []
+    for b in candidate_bases:
+        for t in (f"v{b}", f"V{b}", b):
+            if t not in tags:
+                tags.append(t)
 
     raw_body = None
 
@@ -1067,9 +1108,9 @@ def fetch_remote_release_notes(
                     if resp.status == 200:
                         releases = json.loads(resp.read().decode("utf-8"))
                         for rel in releases:
-                            t = rel.get("tag_name", "").lstrip("v")
+                            t = rel.get("tag_name", "").lstrip("vV")
                             name = rel.get("name", "")
-                            if t == clean_v or clean_v in name:
+                            if any(t == cb for cb in candidate_bases) or any(cb in name for cb in candidate_bases):
                                 body = rel.get("body", "")
                                 if body and body.strip():
                                     raw_body = body

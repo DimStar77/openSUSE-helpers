@@ -941,5 +941,52 @@ Version: 2026.10.24
         self.assertEqual(m2.group(2), "o")
         self.assertEqual(m2.group(3), "Indented feature")
 
+    def test_bracketed_category_headings_and_unbulleted_items(self):
+        """Verifies bracketed category headings like [Features] and unbulleted items are formatted properly."""
+        from helpers.upgrade.changelog import format_changelog_entry, MarkdownChangelogStrategy
+
+        body = """[Features]
+Add physical-layout setting to choose ISO/ANSI key geometry (fixes #85)
+[Fixes]
+Fix live color updates for Pressed/Active/Locked/Scanned states
+WaylandUtils: don't wipe other KWin rules on Plasma 6.8 (fixes #81)
+[Other]
+Add customizable theme colors
+Update German and Polish translations
+update po"""
+        res = format_changelog_entry(body, "1.4.4-6", strategy=MarkdownChangelogStrategy())
+        self.assertIn("- Update to version 1.4.4-6:", res)
+        self.assertIn("Features: Add physical-layout setting to choose ISO/ANSI key geometry", res)
+        self.assertIn("Fixes:", res)
+        self.assertIn("Fix live color updates for Pressed/Active/Locked/Scanned states", res)
+        self.assertIn("WaylandUtils: don't wipe other KWin rules on Plasma 6.8", res)
+        self.assertIn("Other: Add customizable theme colors", res)
+        self.assertIn("Updated translations.", res)
+        self.assertNotIn("No changelog found", res)
+
+    def test_fetch_remote_release_notes_tag_permutations(self):
+        """Verifies fetch_remote_release_notes tests dot and hyphen tag permutations."""
+        from helpers.upgrade.changelog import fetch_remote_release_notes
+        from unittest.mock import patch, MagicMock
+        import urllib.error
+        import json
+
+        def side_effect(req, timeout=3.0):
+            url = req.full_url
+            if "1.4.4-6" in url:
+                mock_resp = MagicMock()
+                mock_resp.status = 200
+                mock_resp.read.return_value = json.dumps({"body": "[Fixes]\nFix issue"}).encode("utf-8")
+                mock_resp.__enter__.return_value = mock_resp
+                return mock_resp
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        with patch("urllib.request.urlopen", side_effect=side_effect) as mock_urlopen:
+            notes = fetch_remote_release_notes("https://github.com/foo/bar", "1.4.4.6")
+            self.assertIsNotNone(notes)
+            self.assertIn("Fix issue", notes)
+            calls = [c[0][0].full_url for c in mock_urlopen.call_args_list]
+            self.assertTrue(any("v1.4.4-6" in u or "1.4.4-6" in u for u in calls))
+
 if __name__ == '__main__':
     unittest.main()
