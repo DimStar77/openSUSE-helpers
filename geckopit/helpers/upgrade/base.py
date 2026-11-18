@@ -26,6 +26,78 @@ def _silence_rpm_logging():
         pass
 
 
+
+try:
+    from sync_backend import _pure_rpmvercmp
+except ImportError:
+    try:
+        from ..sync_backend import _pure_rpmvercmp
+    except ImportError:
+        def _pure_rpmvercmp(a, b):
+            if a == b: return 0
+            i, j = 0, 0
+            len_a, len_b = len(a), len(b)
+            while i < len_a or j < len_b:
+                while (i < len_a and a[i] == "~") or (j < len_b and b[j] == "~"):
+                    if i < len_a and a[i] == "~" and (j >= len_b or b[j] != "~"): return -1
+                    if j < len_b and b[j] == "~" and (i >= len_a or a[i] != "~"): return 1
+                    i += 1; j += 1
+                while (i < len_a and a[i] == "^") or (j < len_b and b[j] == "^"):
+                    if i < len_a and a[i] == "^" and (j >= len_b or b[j] != "^"): return 1 if j >= len_b else -1
+                    if j < len_b and b[j] == "^" and (i >= len_a or a[i] != "^"): return -1 if i >= len_a else 1
+                    i += 1; j += 1
+                while i < len_a and not a[i].isalnum() and a[i] not in "~^": i += 1
+                while j < len_b and not b[j].isalnum() and b[j] not in "~^": j += 1
+                if i >= len_a and j >= len_b: return 0
+                if i >= len_a: return -1 if b[j] != "~" else 1
+                if j >= len_b: return 1 if a[i] != "~" else -1
+                if a[i].isdigit():
+                    seg_a_start = i
+                    while i < len_a and a[i].isdigit(): i += 1
+                    seg_a = a[seg_a_start:i]; is_num_a = True
+                else:
+                    seg_a_start = i
+                    while i < len_a and a[i].isalpha(): i += 1
+                    seg_a = a[seg_a_start:i]; is_num_a = False
+                if b[j].isdigit():
+                    seg_b_start = j
+                    while j < len_b and b[j].isdigit(): j += 1
+                    seg_b = b[seg_b_start:j]; is_num_b = True
+                else:
+                    seg_b_start = j
+                    while j < len_b and b[j].isalpha(): j += 1
+                    seg_b = b[seg_b_start:j]; is_num_b = False
+                if is_num_a and not is_num_b: return 1
+                if not is_num_a and is_num_b: return -1
+                if is_num_a:
+                    val_a = int(seg_a); val_b = int(seg_b)
+                    if val_a != val_b: return 1 if val_a > val_b else -1
+                else:
+                    if seg_a != seg_b: return 1 if seg_a > seg_b else -1
+            return 0
+
+
+def _format_macro_version(val: str, target_ver: str) -> str:
+    """
+    Formats the target version to match the macro's existing formatting style
+    (e.g. preserving leading 'v', preserving '-' before the last component, or '_' separators).
+    """
+    prefix = val[0] if val.startswith(("v", "V")) else ""
+    val_body = val[1:] if val.startswith(("v", "V")) else val
+    targ_clean_v = re.sub(r"^[vV](?=\d)", "", target_ver)
+
+    if "-" in targ_clean_v:
+        return f"{prefix}{targ_clean_v}"
+
+    if "-" in val_body and "." in targ_clean_v:
+        parts = targ_clean_v.rsplit(".", 1)
+        return f"{prefix}{parts[0]}-{parts[1]}"
+
+    if "_" in val_body and "." in targ_clean_v and "." not in val_body:
+        return f"{prefix}{targ_clean_v.replace('.', '_')}"
+
+    return f"{prefix}{targ_clean_v}"
+
 def update_spec_version_content(
     spec_content: str,
     target_version: str,
@@ -62,8 +134,13 @@ def update_spec_version_content(
     changes: List[str] = []
 
     # 1. Update Version: tag
+    # In RPM, the Version: tag cannot contain hyphens ('-') as '-' is reserved as the delimiter
+    # between Version and Release (e.g. name-version-release.rpm).
+    # Translate any hyphen in target_version to a dot for RPM Version.
+    target_rpm_version = target_version.replace("-", ".")
+
     def _repl_ver(m):
-        return f"{m.group(1)}{target_version}"
+        return f"{m.group(1)}{target_rpm_version}"
 
     new_content, count = re.subn(
         r"^(Version:\s*)\S+",
@@ -73,7 +150,7 @@ def update_spec_version_content(
         flags=re.MULTILINE | re.IGNORECASE
     )
     if count:
-        changes.append(f"Version: {current_version} ➔ {target_version}")
+        changes.append(f"Version: {current_version} ➔ {target_rpm_version}")
 
     lines = new_content.splitlines()
     new_lines = []
@@ -134,9 +211,36 @@ def update_spec_version_content(
             prefix, var_name, val, trailing = dm.group(1), dm.group(2), dm.group(3), dm.group(4)
             # Never touch ABI/soname macros
             if not any(sub in var_name.lower() for sub in ("sover", "soname", "so_major", "somajor", "abi")):
-                if var_name in source_macros or var_name.lower() in ("base_ver", "basever", "base_version", "_version"):
+                val_clean = re.sub(r"^[vV](?=\d)", "", val.strip())
+                curr_clean_val = re.sub(r"^[vV](?=\d)", "", current_version.strip())
+
+                if var_name in source_macros:
+                    # Check if macro represents the full version (e.g. %define srcver 1.4.4-5 for Version: 1.4.4.5)
+                    norm_val = re.sub(r"[-_]", ".", val_clean)
+                    norm_curr = re.sub(r"[-_]", ".", curr_clean_val)
+                    is_full_ver_macro = (norm_val == norm_curr)
+                    if not is_full_ver_macro:
+                        try:
+                            is_full_ver_macro = (
+                                _pure_rpmvercmp(val_clean, curr_clean_val) == 0
+                                and len(norm_val.split(".")) == len(norm_curr.split("."))
+                            )
+                        except Exception:
+                            pass
+
+                    if is_full_ver_macro:
+                        rep = _format_macro_version(val, target_version)
+                        if rep and rep != val:
+                            changes.append(f"Macro %{var_name}: {val} ➔ {rep}")
+                            line = f"{prefix}{rep}{trailing}"
+                    else:
+                        rep = _get_target_dir_segment(val)
+                        if rep and rep != val:
+                            changes.append(f"Macro %{var_name}: {val} ➔ {rep}")
+                            line = f"{prefix}{rep}{trailing}"
+                elif var_name.lower() in ("base_ver", "basever", "base_version", "_version"):
                     rep = _get_target_dir_segment(val)
-                    if rep:
+                    if rep and rep != val:
                         changes.append(f"Macro %{var_name}: {val} ➔ {rep}")
                         line = f"{prefix}{rep}{trailing}"
 
@@ -296,7 +400,11 @@ class BaseUpgradeHelper(abc.ABC):
                 for item in parsed_spec.sources:
                     url_or_path = item[0]
                     parsed = urllib.parse.urlparse(url_or_path)
-                    fname = os.path.basename(parsed.path) if parsed.path else os.path.basename(url_or_path)
+                    frag = parsed.fragment.lstrip("/")
+                    if frag and not frag.startswith("%"):
+                        fname = os.path.basename(frag)
+                    else:
+                        fname = os.path.basename(parsed.path) if parsed.path else os.path.basename(url_or_path)
                     if fname and not fname.startswith("%"):
                         referenced.add(fname)
             except Exception:
@@ -377,7 +485,11 @@ class BaseUpgradeHelper(abc.ABC):
                     if not ch:
                         break
                 parsed = urllib.parse.urlparse(val)
-                fname = os.path.basename(parsed.path) if parsed.path else os.path.basename(val)
+                frag = parsed.fragment.lstrip("/")
+                if frag and not frag.startswith("%"):
+                    fname = os.path.basename(frag)
+                else:
+                    fname = os.path.basename(parsed.path) if parsed.path else os.path.basename(val)
                 if fname and not fname.startswith("%"):
                     files.add(fname)
 

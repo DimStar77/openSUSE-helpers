@@ -1093,5 +1093,85 @@ Source0:        https://download.gnome.org/sources/gtk-vnc/1.5/%{name}-%{version
             self.assertTrue(any("Would update gtk-vnc.spec Version: 1.5.0 ➔ 1.6.0" in l for l in logs))
             self.assertTrue(any("Would update gtk-vnc.spec Source0 URL path segment: 1.5 ➔ 1.6" in l for l in logs))
 
+    def test_update_spec_version_content_hyphenated_upstream_version(self):
+        """Verifies hyphenated upstream versions (e.g. onboard 1.4.4-6) are translated to RPM dots in Version: while updating Source macros."""
+        from helpers.upgrade.base import update_spec_version_content
+
+        spec = """%define series 1.4
+%define pythons python3
+%define srcver 1.4.4-5
+Name:           onboard
+Version:        1.4.4.5
+Release:        0
+Summary:        Simple on-screen Keyboard
+License:        GPL-3.0-only
+Group:          System/X11/Utilities
+URL:            https://github.com/onboard-osk/onboard
+Source:         %{url}/archive/refs/tags/v%{srcver}.tar.gz#/onboard-%{srcver}.tar.gz
+"""
+        updated, changes = update_spec_version_content(spec, "1.4.4-6")
+        self.assertIn("Version:        1.4.4.6", updated)
+        self.assertIn("%define srcver 1.4.4-6", updated)
+        self.assertIn("Version: 1.4.4.5 ➔ 1.4.4.6", changes)
+        self.assertIn("Macro %srcver: 1.4.4-5 ➔ 1.4.4-6", changes)
+        # Verify unrelated series and python macros are untouched
+        self.assertIn("%define series 1.4", updated)
+        self.assertIn("%define pythons python3", updated)
+
+    def test_update_spec_version_content_hyphenated_macro_with_dot_target(self):
+        """Verifies macro formatting adapts dot targets to preserve existing hyphenated macro style."""
+        from helpers.upgrade.base import update_spec_version_content
+
+        spec = """%define srcver 1.4.4-5
+Name:           onboard
+Version:        1.4.4.5
+Release:        0
+Source:         %{url}/archive/refs/tags/v%{srcver}.tar.gz#/onboard-%{srcver}.tar.gz
+"""
+        updated, changes = update_spec_version_content(spec, "1.4.4.6")
+        self.assertIn("Version:        1.4.4.6", updated)
+        self.assertIn("%define srcver 1.4.4-6", updated)
+        self.assertIn("Version: 1.4.4.5 ➔ 1.4.4.6", changes)
+        self.assertIn("Macro %srcver: 1.4.4-5 ➔ 1.4.4-6", changes)
+
+    def test_get_referenced_files_url_fragment_destination_filename(self):
+        """Verifies get_referenced_files extracts destination filename from URL fragment (#/name.tar.gz)."""
+        from helpers.upgrade.base import BaseUpgradeHelper
+
+        spec = """%define srcver 1.4.4-5
+Name:           onboard
+Version:        1.4.4.5
+Release:        0
+URL:            https://github.com/onboard-osk/onboard
+Source:         %{url}/archive/refs/tags/v%{srcver}.tar.gz#/onboard-%{srcver}.tar.gz
+"""
+        ref = BaseUpgradeHelper.get_referenced_files(spec_content=spec)
+        self.assertIn("onboard-1.4.4-5.tar.gz", ref)
+        self.assertNotIn("v1.4.4-5.tar.gz", ref)
+
+    def test_tarball_upgrade_hyphenated_source_macro_dry_run(self):
+        """Verifies TarballUpgradeHelper dry-run with hyphenated source macro (onboard layout)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            spec_path = os.path.join(tmpdir, "onboard.spec")
+            with open(spec_path, "w", encoding="utf-8") as f:
+                f.write("""%define srcver 1.4.4-5
+Name:           onboard
+Version:        1.4.4.5
+Release:        0
+URL:            https://github.com/onboard-osk/onboard
+Source:         %{url}/archive/refs/tags/v%{srcver}.tar.gz#/onboard-%{srcver}.tar.gz
+""")
+            old_tar = os.path.join(tmpdir, "onboard-1.4.4-5.tar.gz")
+            with open(old_tar, "wb") as f:
+                f.write(b"dummy archive")
+
+            helper = TarballUpgradeHelper(tmpdir)
+            logs = []
+            res = helper.execute_upgrade(target_revision="1.4.4-6", dry_run=True, on_log=logs.append)
+            self.assertTrue(res.success)
+            self.assertTrue(any("Would update onboard.spec Version: 1.4.4.5 ➔ 1.4.4.6" in l for l in logs))
+            self.assertTrue(any("Would update onboard.spec Macro %srcver: 1.4.4-5 ➔ 1.4.4-6" in l for l in logs))
+            self.assertIn("onboard-1.4.4-5.tar.gz", res.removed_files)
+
 if __name__ == '__main__':
     unittest.main()

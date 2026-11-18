@@ -422,17 +422,18 @@ class TarballUpgradeHelper(BaseUpgradeHelper):
 
         log(f"Starting Tarball update for '{package_name}' ({current_version} ➔ {target_version})")
 
+        # Extract referenced files before version bump
+        old_referenced = self.get_referenced_files(spec_path=spec_file)
+
         existing_archives = self.find_existing_archives()
         old_archive_path = None
         for a in existing_archives:
-            if current_version in os.path.basename(a):
+            base_a = os.path.basename(a)
+            if base_a in old_referenced or current_version in base_a or current_version.replace(".", "-") in base_a:
                 old_archive_path = a
                 break
         if not old_archive_path and existing_archives:
             old_archive_path = existing_archives[0]
-
-        # Extract referenced files before version bump
-        old_referenced = self.get_referenced_files(spec_path=spec_file)
 
         # Calculate new spec content with bumped Version and updated Source URLs / macros
         new_spec_content, spec_changes = update_spec_version_content(
@@ -504,10 +505,29 @@ class TarballUpgradeHelper(BaseUpgradeHelper):
         # 3. Verify new archive was downloaded
         current_archives = self.find_existing_archives()
         new_archive_path = None
+        candidate_ver_strings = {
+            target_version,
+            target_version.replace("-", "."),
+            target_version.replace(".", "-"),
+            re.sub(r"^[vV](?=\d)", "", target_version),
+            re.sub(r"^[vV](?=\d)", "", target_version).replace("-", "."),
+            re.sub(r"^[vV](?=\d)", "", target_version).replace(".", "-"),
+        }
         for a in current_archives:
-            if target_version in os.path.basename(a):
+            if a not in existing_archives:
                 new_archive_path = a
                 break
+        if not new_archive_path:
+            for a in current_archives:
+                base_a = os.path.basename(a)
+                if any(cv in base_a for cv in candidate_ver_strings if cv):
+                    new_archive_path = a
+                    break
+        if not new_archive_path and new_referenced:
+            for a in current_archives:
+                if os.path.basename(a) in new_referenced:
+                    new_archive_path = a
+                    break
 
         if not new_archive_path:
             # Revert spec
