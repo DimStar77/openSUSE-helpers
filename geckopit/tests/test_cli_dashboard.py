@@ -437,6 +437,47 @@ class TestSinglePackageDashboardFormatting(unittest.TestCase):
             self.assertIn("In Staging (PR #1181 on GNOME/_ObsPrj)", out)
             self.assertIn("Ready (Clean Forward)", out)
 
+    def test_forward_check_differentiates_pool_pr_from_forward_pr(self):
+        """Verifies run_forward_check recognizes unrelated pool PRs as still needing forward."""
+        import io
+        from unittest.mock import patch
+
+        fake_sync_results = {
+            'epiphany': {'status': 'success', 'next_status': 'Ahead', 'next_ahead': 1, 'next_behind': 0},
+            'calls': {'status': 'success', 'next_status': 'Ahead', 'next_ahead': 2, 'next_behind': 0},
+        }
+
+        fake_pr_results = {
+            'epiphany': (
+                'epiphany',
+                {
+                    'has_pr': True,
+                    'has_forward_pr': False,
+                    'number': 3,
+                    'prs': [{'number': 3, 'is_forward': False, 'base': 'leap-16.1', 'target_repo': 'pool/epiphany'}]
+                }
+            ),
+            'calls': (
+                'calls',
+                {
+                    'has_pr': True,
+                    'has_forward_pr': True,
+                    'number': 6,
+                    'prs': [{'number': 6, 'is_forward': True, 'base': 'factory', 'target_repo': 'GNOME/calls'}]
+                }
+            )
+        }
+
+        with patch('helpers.sync_backend.get_gitea_owner_and_repo', return_value=('GNOME', '_ObsPrj')),              patch('helpers.pr_helper.get_obsprj_forwarded_prs', return_value=({}, [])),              patch('helpers.sync_backend.check_repo_sync', side_effect=lambda r: (r, fake_sync_results[r])),              patch('helpers.sync_backend.check_repo_pr', side_effect=lambda r, **kw: fake_pr_results[r]):
+
+            buf = io.StringIO()
+            with patch('sys.stdout', buf):
+                self.cli.run_forward_check(['epiphany', 'calls'], show_pr=True)
+            out = buf.getvalue()
+
+            self.assertIn("PR #6", out)
+            self.assertIn("(PR #3 on other branch)", out)
+
     def test_dashboard_factory_checkout_does_not_recommend_factory_to_factory_pr(self):
         """Verifies checking out factory when next is ahead does not recommend self-PR from factory to factory."""
         import io

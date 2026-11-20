@@ -3162,7 +3162,8 @@ class SyncWindow(Adw.ApplicationWindow):
         is_catchup = bool(next_behind > 0)
         is_pr = bool(isinstance(pr, dict) and pr.get("has_pr"))
         is_nopr = not is_pr
-        is_promote = bool(next_ahead > 0 and next_behind == 0 and not is_pr)
+        is_fwd_pr = bool(isinstance(pr, dict) and (pr.get("has_forward_pr") if "has_forward_pr" in pr else pr.get("has_pr")))
+        is_promote = bool(next_ahead > 0 and next_behind == 0 and not is_fwd_pr)
         is_dirty = bool(isinstance(stable_wt, dict) and (stable_wt.get("dirty") or stable_wt.get("untracked")) or
                         isinstance(unstable_wt, dict) and (unstable_wt.get("dirty") or unstable_wt.get("untracked")))
         is_unpushed = bool(isinstance(stable_wt, dict) and _safe_int(stable_wt.get("ahead", 0)) > 0 or

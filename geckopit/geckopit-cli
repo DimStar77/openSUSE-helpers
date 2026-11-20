@@ -587,7 +587,8 @@ def run_forward_check(repos, show_pr=False, only_no_pr=False):
                     "url": f"https://src.opensuse.org/{super_owner}/_ObsPrj/pulls/{obsprj_pr}" if obsprj_pr else None,
                     "number": obsprj_pr
                 })
-                if only_no_pr and pr_info["has_pr"]:
+                has_forward = bool(obsprj_pr) or (pr_info.get("has_forward_pr") if "has_forward_pr" in pr_info else pr_info.get("has_pr", False))
+                if only_no_pr and has_forward:
                     continue
 
                 if obsprj_pr:
@@ -603,8 +604,12 @@ def run_forward_check(repos, show_pr=False, only_no_pr=False):
                 if show_pr or only_no_pr:
                     if obsprj_pr:
                         pr_display = f"{sb.CYAN}Yes (PR #{obsprj_pr} on _ObsPrj){sb.RESET}"
-                    elif pr_info["has_pr"]:
-                        pr_display = f"{sb.GREEN}Yes (PR #{pr_info['number']}){sb.RESET}"
+                    elif pr_info.get("has_forward_pr"):
+                        fwd_pr = next((p for p in pr_info.get("prs", []) if p.get("is_forward")), None)
+                        fwd_num = fwd_pr.get("number") if fwd_pr else pr_info.get("number")
+                        pr_display = f"{sb.GREEN}Yes (PR #{fwd_num}){sb.RESET}"
+                    elif pr_info.get("has_pr"):
+                        pr_display = f"{sb.RED}No{sb.RESET} {sb.GRAY}(PR #{pr_info['number']} on other branch){sb.RESET}"
                     else:
                         pr_display = f"{sb.RED}No{sb.RESET}"
 

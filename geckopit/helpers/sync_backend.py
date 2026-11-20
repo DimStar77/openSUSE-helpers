@@ -488,7 +488,7 @@ def check_repo_pr(repo_name, stable_branch="factory", unstable_branch="next", wo
                         head_ref = pr.get("head", {}).get("ref") or pr.get("head", {}).get("label") or ""
                         head_repo = pr.get("head", {}).get("repo", {}).get("full_name") or ""
                         created_at = pr.get("created_at") or ""
-                        is_forward = (base_ref == stable_branch and head_ref == unstable_branch)
+                        is_forward = (base_ref == stable_branch and (head_ref == unstable_branch or head_ref.endswith(f":{unstable_branch}")))
 
                         pr_item = {
                             "number": num,

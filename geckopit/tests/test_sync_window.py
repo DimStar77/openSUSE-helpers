@@ -812,12 +812,15 @@ class TestSyncWindow(unittest.TestCase):
         # 5. @promote / @forwardable matches forwardable packages without a pending PR
         row_promote = mock.Mock(package_name="pkg-promote")
         row_has_pr = mock.Mock(package_name="pkg-has-pr")
+        row_pool_pr = mock.Mock(package_name="pkg-pool-pr")
         mock_win.package_data["pkg-promote"] = {"sync": {"next_ahead": 2, "next_behind": 0}, "pr": {"has_pr": False}}
         mock_win.package_data["pkg-has-pr"] = {"sync": {"next_ahead": 2, "next_behind": 0}, "pr": {"has_pr": True}}
+        mock_win.package_data["pkg-pool-pr"] = {"sync": {"next_ahead": 2, "next_behind": 0}, "pr": {"has_pr": True, "has_forward_pr": False}}
 
         mock_win._filter_active_flags = {"promote"}
         self.assertTrue(SyncWindow.sidebar_filter_func(mock_win, row_promote))
         self.assertFalse(SyncWindow.sidebar_filter_func(mock_win, row_has_pr))
+        self.assertTrue(SyncWindow.sidebar_filter_func(mock_win, row_pool_pr))
 
         # 6. @nopr matches packages without a pending PR
         mock_win._filter_active_flags = {"nopr"}

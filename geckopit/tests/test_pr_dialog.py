@@ -201,6 +201,71 @@ index 123..456 100644
         mock_dialog.title_entry.set_text.assert_not_called()
         mock_dialog.desc_buffer.set_text.assert_not_called()
 
+    def test_sync_create_pr_dialog_pre_submit_check_ignores_unrelated_pool_pr(self):
+        """Verifies race detection ignores unrelated pool PRs and proceeds to create forward PR."""
+        from geckopit import SyncCreatePRDialog
+
+        mock_dialog = mock.Mock()
+        mock_dialog.is_destroyed = False
+        mock_dialog.package_name = "epiphany"
+        mock_dialog.parent = mock.Mock()
+
+        # Unrelated pool PR: has_pr is True, but has_forward_pr is False
+        pr_data = {
+            "has_pr": True,
+            "has_forward_pr": False,
+            "count": 1,
+            "url": "https://src.opensuse.org/pool/epiphany/pulls/3",
+            "number": 3,
+            "prs": [{
+                "number": 3,
+                "url": "https://src.opensuse.org/pool/epiphany/pulls/3",
+                "is_forward": False,
+                "base": "leap-16.1",
+                "target_repo": "pool/epiphany"
+            }]
+        }
+
+        with mock.patch("threading.Thread") as mock_thread:
+            SyncCreatePRDialog.on_pre_submit_check_result(mock_dialog, pr_data, "Update epiphany", "Changelog")
+            self.assertFalse(mock_dialog.destroy.called)
+            mock_thread.assert_called_once_with(
+                target=mock_dialog.run_bg_create_pr,
+                args=("Update epiphany", "Changelog"),
+                daemon=True
+            )
+            mock_thread.return_value.start.assert_called_once()
+
+    def test_sync_create_pr_dialog_pre_submit_check_catches_actual_forward_pr(self):
+        """Verifies race detection triggers when a forward PR is already active."""
+        from geckopit import SyncCreatePRDialog
+
+        mock_dialog = mock.Mock()
+        mock_dialog.is_destroyed = False
+        mock_dialog.package_name = "epiphany"
+        mock_dialog.parent = mock.Mock()
+
+        pr_data = {
+            "has_pr": True,
+            "has_forward_pr": True,
+            "count": 1,
+            "url": "https://src.opensuse.org/GNOME/epiphany/pulls/13",
+            "number": 13,
+            "prs": [{
+                "number": 13,
+                "url": "https://src.opensuse.org/GNOME/epiphany/pulls/13",
+                "is_forward": True,
+                "base": "factory",
+                "target_repo": "GNOME/epiphany"
+            }]
+        }
+
+        with mock.patch("threading.Thread") as mock_thread:
+            SyncCreatePRDialog.on_pre_submit_check_result(mock_dialog, pr_data, "Update epiphany", "Changelog")
+            mock_dialog.destroy.assert_called_once()
+            mock_dialog.parent.refresh_single_package_priority.assert_called_once_with("epiphany")
+            mock_thread.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

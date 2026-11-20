@@ -232,10 +232,12 @@ class SyncCreatePRDialog(Gtk.Window):
         if self.is_destroyed:
             return
 
-        if pr_data.get("has_pr"):
-            # A PR was created in the meantime by someone else!
-            toast = Adw.Toast.new("A Pull Request has just been created by someone else!")
-            pr_url = pr_data.get("url")
+        has_forward = pr_data.get("has_forward_pr") if "has_forward_pr" in pr_data else pr_data.get("has_pr")
+        if has_forward:
+            # A forward PR was created in the meantime by someone else!
+            toast = Adw.Toast.new("A forward Pull Request has just been created by someone else!")
+            forward_pr = next((p for p in pr_data.get("prs", []) if p.get("is_forward")), None)
+            pr_url = forward_pr.get("url") if forward_pr else pr_data.get("url")
             if pr_url:
                 toast.set_button_label("Open PR")
                 toast.connect("button-clicked", lambda t, u: webbrowser.open(u), pr_url)
@@ -243,7 +245,7 @@ class SyncCreatePRDialog(Gtk.Window):
             self.destroy()
             self.parent.refresh_single_package_priority(self.package_name)
         else:
-            # No existing PR, proceed to submit (run on priority thread to bypass background queue)
+            # No existing forward PR, proceed to submit (run on priority thread to bypass background queue)
             threading.Thread(target=self.run_bg_create_pr, args=(title, description), daemon=True).start()
 
     def run_bg_create_pr(self, title, description):
