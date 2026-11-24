@@ -2046,10 +2046,14 @@ class TestSyncWindow(unittest.TestCase):
         self.assertIn("OSC: games", row_osc.sub_label.get_text())
         self.assertIsNone(row_osc.badges_box.get_first_child())
 
-        # 3. Absent from central pool: shows 'Not in Pool'
+        # 3. Absent from central pool: shows 'Not in Pool' with gray badge
         row_nopool = PackageRow("telegnome", mock_win)
         row_nopool.update_ui({"pool_status": "Not in Pool"}, {}, {}, {})
         self.assertIn("Not in Pool", row_nopool.sub_label.get_text())
+        badge_nopool = row_nopool.badges_box.get_first_child()
+        self.assertIsNotNone(badge_nopool)
+        self.assertIn("No Pool", badge_nopool.get_label())
+        self.assertIn("#8e8e93", badge_nopool.get_label())  # neutral gray background
 
     def test_get_git_head_file_and_read_branch(self):
         with tempfile.TemporaryDirectory() as tmpdir:

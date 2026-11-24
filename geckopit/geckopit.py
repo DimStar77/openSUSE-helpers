@@ -330,7 +330,7 @@ class PackageRow(Gtk.ListBoxRow):
             elif pool_status == "Not in Pool":
                 subtitle_parts.append("Not in Pool")
                 tt = f"<b>Central Pool Status</b>\n• Package <b>{self.package_name}</b> is not hosted in the central Gitea pool."
-                self.badges_box.append(self.create_badge("No Pool", "yellow", tooltip=tt))
+                self.badges_box.append(self.create_badge("No Pool", "gray", tooltip=tt))
             elif pool_status in ("Fetch failed", "Error"):
                 subtitle_parts.append(f"Pool: {pool_status}")
                 tt = f"<b>Central Pool Status</b>\n• Remote fetch failed for pool/{self.package_name}.git: {pool_status}"
@@ -5131,7 +5131,7 @@ class SyncWindow(Adw.ApplicationWindow):
                     self.submit_pool_btn.set_sensitive(False)
                     self.submit_pool_btn.set_tooltip_text(f"Package is managed in {osc_prj}")
             elif pool_status == "Not in Pool":
-                p1_text = "<span foreground='yellow' weight='bold'>Not in Gitea Pool</span>"
+                p1_text = "<span foreground='gray' weight='bold'>Not in Gitea Pool</span>"
                 self.pull_pool_btn.set_sensitive(False)
                 if hasattr(self, "submit_pool_btn"):
                     self.submit_pool_btn.set_sensitive(False)
