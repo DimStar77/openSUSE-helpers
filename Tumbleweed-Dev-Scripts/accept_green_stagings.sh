@@ -1,5 +1,9 @@
 #!/bin/bash
 
+# Optional: path to a persistent src.opensuse.org:openSUSE/Factory.git checkout, reused accross runs
+# If unset, a temporary clone is used and removed afterwards.
+# FACTORY_DIR=~/Git/Factory-gitea
+
 START_EPOCH=$(date +%s)
 START_TIME=$(date '+%Y-%m-%d %H:%M:%S')
 
@@ -51,16 +55,31 @@ if [ "$stdver" -ne "$openqa" ]; then
 fi
 
 if type -p devel_update.sh 2>/dev/null; then
-  MKTEMP=$(mktemp -d)
-  pushd $MKTEMP
-    git clone gitea@src.opensuse.org:openSUSE/Factory.git
-    pushd Factory/pkgs/_meta
+  if [ -n "$FACTORY_DIR" ]; then
+    # Reuse a persistent Factory checkout (set FACTORY_DIR to enable)
+    if [ ! -d "$FACTORY_DIR/.git" ]; then
+      git clone gitea@src.opensuse.org:openSUSE/Factory.git "$FACTORY_DIR"
+    else
+      git -C "$FACTORY_DIR" pull --ff-only
+    fi
+
+    pushd "$FACTORY_DIR/pkgs/_meta" || exit 1
       devel_update.sh syncnewpackages
       git commit devel_packages -m "Update devel project for new packages on $today"
       git push
     popd
-  popd
-  rm -rf "$MKTEMP"
+  else
+    MKTEMP=$(mktemp -d)
+    pushd $MKTEMP
+      git clone gitea@src.opensuse.org:openSUSE/Factory.git
+      pushd Factory/pkgs/_meta
+        devel_update.sh syncnewpackages
+        git commit devel_packages -m "Update devel project for new packages on $today"
+        git push
+      popd
+    popd
+    rm -rf "$MKTEMP"
+  fi
 else
   echo "devel_update.sh not found in \$PATH - skipping sync of devel_packages for new packages"
 fi
