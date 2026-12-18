@@ -20,9 +20,8 @@ if ! type -p devel_update.sh 2>/dev/null; then
   echo '*****************************************'
   echo 'devel_update.sh script not found in $PATH'
   echo.
-  echo 'We cannot update the devel_packages file for'
-  echo 'new packages, which results in those packages'
-  echo 'not being imported to git'
+  echo 'Add the script in the $PATH like this'
+  echo 'export PATH="$HOME/Git/openSUSE-release-tools:$PATH"'
   echo '*****************************************'
   echo 'For now, this is a warning only'
 fi
@@ -62,6 +61,8 @@ if type -p devel_update.sh 2>/dev/null; then
     popd
   popd
   rm -rf "$MKTEMP"
+else
+  echo "devel_update.sh not found in \$PATH - skipping sync of devel_packages for new packages"
 fi
 
 osc staging --wipe-cache list --supersede
