@@ -1,5 +1,21 @@
 #!/bin/bash
 
+START_EPOCH=$(date +%s)
+START_TIME=$(date '+%Y-%m-%d %H:%M:%S')
+
+print_timing() {
+  local end_epoch end_time elapsed
+  end_epoch=$(date +%s)
+  end_time=$(date '+%Y-%m-%d %H:%M:%S')
+  elapsed=$((end_epoch - START_EPOCH))
+  printf 'End time:     %s\n' "$end_time"
+  printf 'Elapsed time: %02d:%02d:%02d (%ds)\n' \
+    $((elapsed / 3600)) $(((elapsed % 3600) / 60)) $((elapsed % 60)) "$elapsed"
+}
+trap print_timing EXIT
+
+echo "Start time:   $START_TIME"
+
 if ! type -p devel_update.sh 2>/dev/null; then
   echo '*****************************************'
   echo 'devel_update.sh script not found in $PATH'
